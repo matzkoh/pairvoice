@@ -6,6 +6,7 @@
 - 条件の符号化（encode_conditions_full）: 1回の生成の中で、継続時間の予測とサンプラーが
   同じ入力で2回呼ぶので、2回目は1回目の結果を返す
 - サンプラーの注意: 重みが0になるテキストの詰め物のキーを、値が変わらない単位で除く
+- サンプラーの正規化: 各層で繰り返す RMSNorm の要素ごとの演算をまとめる
 - 無音の位置探し（_find_silence_point）: 窓ごとに GPU と同期していたのを、numpy でまとめて
   測ってから、しきい値に近い窓だけ元の式で確かめる
 - DACVAE のエンコードでも、重み正規化と snake 活性化にデコーダーと同じ最適化を使う
@@ -55,6 +56,7 @@ def install(model) -> bool:
 
     _drop_empty_caption(dit)
     _reuse_second_call(dit)
+    _fuse_sampler_norms(dit)
     _trim_text_padding(dit)
     # 同じ答えを返す関数なので、型の見た目が違うだけ
     irodori_tts._find_silence_point = find_silence_point  # ty: ignore[invalid-assignment]
@@ -63,6 +65,31 @@ def install(model) -> bool:
     _freeze_weight(dac.quantizer_out_proj, codec)
     dac._decode_chunked = types.MethodType(_decode_chunked, dac)
     return True
+
+
+@functools.partial(mx.compile, shapeless=True)
+def _rms_norm(x: mx.array, weight: mx.array, eps: float) -> mx.array:
+    # mlx-audio と同じ順で float32 で平均を取り、重みを掛けてから元の型に戻す。
+    values = x.astype(mx.float32)
+    values = values * mx.rsqrt(mx.mean(mx.square(values), axis=-1, keepdims=True) + eps)
+    return (values * weight).astype(x.dtype)
+
+
+class _FusedRMSNorm:
+    weight: mx.array
+    eps: float
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return _rms_norm(x, self.weight, self.eps)
+
+
+def _fuse_sampler_norms(dit) -> None:
+    from mlx_audio.tts.models.irodori_tts.model import RMSNorm
+
+    if hasattr(dit, "named_modules"):
+        for _, layer in dit.named_modules():
+            if isinstance(layer, RMSNorm):
+                layer.__class__ = _subclass(type(layer), _FusedRMSNorm)
 
 
 def _drop_empty_caption(dit) -> None:

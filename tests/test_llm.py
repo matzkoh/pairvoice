@@ -1,4 +1,6 @@
+import mlx.core as mx
 import pytest
+from mlx_lm.models.cache import ConcatenateKVCache
 
 from pairvoice.config import LLMConfig
 from pairvoice.llm import MlxLmBackend
@@ -143,3 +145,41 @@ def test_unload_clears_references_and_cache(backend, monkeypatch):
     assert cleared == [True]
     with pytest.raises(RuntimeError, match="not loaded"):
         backend.generate(system="s", prompt="p")
+
+
+def test_cached_prefill_reuses_only_matching_tokens_and_keeps_the_last_one(monkeypatch):
+    class Model:
+        def __init__(self):
+            self.prefills = []
+
+        def make_cache(self):
+            return [ConcatenateKVCache()]
+
+        def __call__(self, ids, cache):
+            self.prefills.append(ids[0].tolist())
+            keys = ids[:, None, :, None]
+            cache[0].update_and_fetch(keys, keys)
+
+    model = Model()
+    backend = MlxLmBackend(LLMConfig())
+    monkeypatch.setattr(backend, "_load_model", lambda: (model, FakeTokenizer()))
+    monkeypatch.setattr(backend, "_render", lambda system, prompt: list(map(ord, system + prompt)))
+
+    def generate(model, tokenizer, prompt, prompt_cache, **kwargs):
+        assert prompt  # 次の語の予測には、まだ処理していないトークンが要る
+        full = prompt_cache[0].keys.flatten().tolist() + prompt
+        # 本文と生成した語を足しても、控えの中には入らない。
+        keys = mx.array([*prompt, 42])[None, None, :, None]
+        prompt_cache[0].update_and_fetch(keys, keys)
+        return "".join(map(chr, full))
+
+    monkeypatch.setattr("pairvoice.llm.mlx_generate", generate)
+    backend.load()
+    for system, prompt in [("共通", "本文"), ("共通", "別の本文"), ("変更", "本文"), ("変更", "")]:
+        assert backend.generate(system, prompt) == system + prompt
+    assert model.prefills[:2] == [list(map(ord, "共通")), list(map(ord, "変更"))]
+
+    backend.unload()
+    backend.load()
+    assert backend.generate("共通", "本文") == "共通本文"
+    assert model.prefills[-1] == list(map(ord, "共通"))
