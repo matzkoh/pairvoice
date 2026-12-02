@@ -11,7 +11,7 @@
 - 耳元で動かす（`orbit`、隠し機能）: `[experimental] spatial = true` のときだけメニューに出る。
   通る点・速さ・近さを鳴らすたびにくじで決め、声が耳元を行き来する
 
-頭の形を測ったデータ（HRTF）は使わず、遠い側の耳を遅らせ（最大 0.63ms）、小さくし、
+正面の直接音には KEMAR の実測 HRTF を使う。反射と耳元の移動は、遠い側の耳を遅らせ（最大 0.63ms）、小さくし、
 こもらせる（頭の陰で高い音が届かない）だけで左右を作る。近さは低音（近接効果）と
 左右の差の大きさで出す。
 
@@ -30,7 +30,8 @@ from pathlib import Path
 
 import numpy as np
 from scipy.fft import irfft, next_fast_len, rfft
-from scipy.signal import butter, fftconvolve, sosfilt
+from scipy.io import wavfile
+from scipy.signal import butter, fftconvolve, resample_poly, sosfilt
 
 from .wav import pcm_wav
 
@@ -48,8 +49,8 @@ PEAK = 0.9
 # 想定は、吸音を少し施した書斎（家具の入った書斎と録音スタジオの中間）で 1m 先（隣の席）から
 # 話しかけられる声。残響は短く暗い。残響が長く明るいと、家具の無いがらんとした部屋に聞こえる。
 # 響きを減らしすぎると、左右の耳に届く音のずれも減り、声が頭の中に戻る
-# 声の方位（度、正が右）
-OUTSIDE_AZIMUTH = 0.0
+# 正面の直接音を試聴時の声量に合わせた倍率（48 kHz 換算）。
+FRONT_GAIN_48K = 1.0299359072290155
 # 壁からの反射の数と、直接音から遅れて届く範囲（ミリ秒）
 REFLECTIONS = 12
 REFLECTION_MS = (2.5, 20.0)
@@ -113,7 +114,13 @@ def room(rate: int) -> np.ndarray:
             np.add.at(dark[:, ch], index, gain * ear_gain * away)
         return bright + _lowpass(dark, SHADOW_HZ, rate)
 
-    direct = arrivals(np.zeros(1), np.array([OUTSIDE_AZIMUTH]), np.ones(1))
+    # Gardner & Martin, MIT Media Lab (1994), diffuse.zip/elev0/H0e000a.wav
+    # https://sound.media.mit.edu/resources/KEMAR.html
+    source_rate, pcm = wavfile.read(Path(__file__).with_name("kemar-front.wav"))
+    front = resample_poly(pcm.astype(float) / 32768, rate, source_rate, axis=0)
+    # インパルス応答の総和を保ち、再生レートで声量が変わるのを防ぐ。
+    direct = np.zeros((length, 2))
+    direct[: len(front)] = front * (FRONT_GAIN_48K * 48000 / rate)
 
     delays = np.sort(rng.uniform(*REFLECTION_MS, REFLECTIONS)) / 1000 * rate
     # 遅く届く反射ほど遠回りしているので小さい
@@ -131,7 +138,8 @@ def room(rate: int) -> np.ndarray:
         _lowpass(rng.standard_normal((len(t), 2)), TAIL_HZ, rate) * envelope[:, None]
     )
 
-    energy = (direct**2).sum()
+    # 元の正面音は左右に単位インパルスが1つずつ。部屋の反射量はこの基準を保つ。
+    energy = 2.0
 
     def scaled(part: np.ndarray, db: float) -> np.ndarray:
         return part * np.sqrt(energy * 10 ** (db / 10) / (part**2).sum())
