@@ -54,8 +54,11 @@ def _segments(samples: np.ndarray, hop: int) -> list[list[int]]:
 
 def _runs(db: np.ndarray, loudest: float) -> list[list[int]]:
     """loudest を最大音量とみなしたときの、音のあるかたまり。"""
-    voiced = db > loudest - FLOOR_DB
-    edges = np.flatnonzero(np.diff(np.r_[0, voiced.astype(np.int8), 0]))
+    # 両端を無音とし、隣のフレームと判定が変わる位置だけを拾う。
+    voiced = np.empty(len(db) + 2, dtype=bool)
+    voiced[0] = voiced[-1] = False
+    np.greater(db, loudest - FLOOR_DB, out=voiced[1:-1])
+    edges = np.flatnonzero(voiced[1:] != voiced[:-1])
     merge = MERGE_SECONDS / FRAME_SECONDS
     merged: list[list[int]] = []
     for start, end in edges.reshape(-1, 2).tolist():
@@ -244,11 +247,16 @@ def _stream_start(
         return None
     top = float(db.max())
 
+    def body_db(cut: int) -> np.ndarray:
+        # 切り位置がフレーム境界なら、本文の音量はすでに測ってある。
+        frame, offset = divmod(cut, hop)
+        return _frame_db(samples[cut:], hop) if offset else db[frame:]
+
     def start_if(loudest: float) -> tuple[int, int] | None:
         cut = _lead_cut(_runs(db, max(top, loudest)), hop, sample_rate) if lead else 0
         if cut is None:
             return None
-        body = _frame_db(samples[cut:], hop)
+        body = body_db(cut)
         if not len(body):
             return None
         head = _head_start(_runs(body, max(float(body.max()), loudest)), hop, sample_rate)
@@ -259,7 +267,7 @@ def _stream_start(
     if found is None:
         return None
     candidates = [found]
-    loudest = float(_frame_db(samples[found[0] :], hop).max())
+    loudest = float(body_db(found[0]).max())
     while loudest <= top + headroom_db:
         found = start_if(loudest)
         if found is None:
