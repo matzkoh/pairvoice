@@ -288,3 +288,81 @@ def test_fused_attention_preserves_roformer_heads_and_rotations():
     layer = RoFormerAttention(dim=64, heads=4, dim_head=16)
     x = mx.random.normal((2, 117, 64))
     np.testing.assert_allclose(roformer_attention(layer)(x), layer(x), atol=1e-5)
+
+
+def test_cached_diffusion_blocks_match_when_time_batch_and_latents_change():
+    from mlx_audio.tts.models.irodori_tts.config import IrodoriDiTConfig
+    from mlx_audio.tts.models.irodori_tts.model import IrodoriDiT
+
+    mx.random.seed(3)
+    dit = IrodoriDiT(
+        IrodoriDiTConfig(
+            model_dim=64,
+            num_layers=1,
+            num_heads=2,
+            latent_dim=8,
+            text_vocab_size=16,
+            text_dim=32,
+            text_layers=1,
+            text_heads=2,
+            speaker_dim=32,
+            speaker_layers=1,
+            speaker_heads=2,
+            timestep_embed_dim=32,
+            adaln_rank=8,
+        )
+    )
+    dit.set_dtype(mx.float16)
+
+    def inputs(times, frames):
+        batch = len(times)
+        return (
+            mx.random.normal((batch, frames, 8)),
+            mx.array(times),
+            mx.random.normal((batch, 8, 32)),
+            mx.ones((batch, 8), mx.bool_),
+            mx.random.normal((batch, 6, 32)),
+            mx.ones((batch, 6), mx.bool_),
+        )
+
+    cases = [inputs([0.9], 10), inputs([0.4], 10), inputs([0.9, 0.2], 20), inputs([0.9], 15)]
+    expected = [dit.forward_with_conditions(*case) for case in cases]
+    mx.eval(expected)
+    speedups._prepare_diffusion_blocks(dit)
+    for case, output in zip(cases, expected, strict=True):
+        np.testing.assert_array_equal(dit.forward_with_conditions(*case), output)
+
+
+def test_caption_cache_follows_tokens_and_mask():
+    dit = FakeDiT()
+    speedups._reuse_caption(dit)
+
+    def encode(ids, mask):
+        return dit.encode_conditions_full(
+            caption_input_ids=mx.array([ids]), caption_mask=mx.array([mask])
+        )
+
+    first = encode([1, 2], [True, True])
+    assert encode([1, 2], [True, True])[4] is first[4]
+    assert dit.calls[-1]["caption_input_ids"] is None
+    assert encode([1, 3], [True, True])[4] is not first[4]
+    assert dit.calls[-1]["caption_input_ids"] is not None
+    encode([1, 3], [True, False])
+    assert dit.calls[-1]["caption_input_ids"] is not None
+
+
+def test_voice_keys_follow_speaker_and_caption_independently():
+    from types import SimpleNamespace
+
+    calls = []
+
+    def build(text, speaker, caption):
+        calls.append((speaker, caption))
+        return text, speaker, caption
+
+    dit = SimpleNamespace(build_kv_cache=build)
+    speedups._reuse_voice_keys(dit)
+    a, b, c, d = (object() for _ in range(4))
+    for text, speaker, caption in [(1, a, b), (2, a, c), (3, d, c), (4, None, None)]:
+        assert dit.build_kv_cache(text, speaker, caption) == (text, speaker, caption)
+    assert calls == [(a, b), (None, c), (d, None), (None, None)]

@@ -5,6 +5,8 @@
 
 - 条件の符号化（encode_conditions_full）: 1回の生成の中で、継続時間の予測とサンプラーが
   同じ入力で2回呼ぶので、2回目は1回目の結果を返す
+- 同じ話し方の caption と同じ話者のキー、RF サンプラーの時刻ごとの AdaLN 係数を使い回す
+- 拡散ブロックの MLP の出力重みは、float32 への型変換を読み込み時に1回だけ行う
 - サンプラーの注意: 重みが0になるテキストの詰め物のキーを、値が変わらない単位で除く
 - 無音の位置探し（_find_silence_point）: 窓ごとに GPU と同期していたのを、numpy でまとめて
   測ってから、しきい値に近い窓だけ元の式で確かめる
@@ -28,10 +30,12 @@ from __future__ import annotations
 
 import functools
 import types
+from collections import OrderedDict
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
 
 import mlx.core as mx
+import mlx.nn as nn
 import numpy as np
 
 SILENCE_WINDOW = 20
@@ -53,7 +57,9 @@ def install(model) -> bool:
     if not hasattr(irodori_tts, "_find_silence_point") or not hasattr(dac, "_decode_chunked"):
         return False
 
-    _drop_empty_caption(dit)
+    _reuse_caption(dit)
+    _reuse_voice_keys(dit)
+    _prepare_diffusion_blocks(dit)
     _reuse_second_call(dit)
     _trim_text_padding(dit)
     # 同じ答えを返す関数なので、型の見た目が違うだけ
@@ -65,8 +71,112 @@ def install(model) -> bool:
     return True
 
 
-def _drop_empty_caption(dit) -> None:
-    """空の caption（全部マスクされた caption）を、符号化せずに長さ0の列として返す。
+def _reuse_voice_keys(dit) -> None:
+    """話者と caption の層ごとのキー・値を、同じ表現を使う次の合成でも使う。"""
+    original = getattr(dit, "build_kv_cache", None)
+    if original is None:
+        return
+    last_speaker = last_caption = None
+    speaker_keys = caption_keys = None
+
+    def build(text_state, speaker_state=None, caption_state=None):
+        nonlocal last_speaker, last_caption, speaker_keys, caption_keys
+        same_speaker = speaker_state is last_speaker
+        same_caption = caption_state is last_caption
+        text, speaker, caption = original(
+            text_state,
+            None if same_speaker else speaker_state,
+            None if same_caption else caption_state,
+        )
+        if not same_speaker:
+            last_speaker, speaker_keys = speaker_state, speaker
+        if not same_caption:
+            last_caption, caption_keys = caption_state, caption
+        return text, speaker_keys, caption_keys
+
+    dit.build_kv_cache = build
+
+
+class _TimestepAdaLN:
+    _modulation_slots: Callable[[], dict]
+    _slot: int
+    shift_up: nn.Linear
+    shift_down: nn.Linear
+    scale_up: nn.Linear
+    scale_down: nn.Linear
+    gate_up: nn.Linear
+    gate_down: nn.Linear
+    eps: float
+
+    def __call__(self, x, cond_embed):
+        slots = self._modulation_slots()
+        if self._slot not in slots:
+            shift, scale, gate = mx.split(cond_embed, 3, axis=-1)
+            shift = self.shift_up(self.shift_down(nn.silu(shift))) + shift
+            scale = self.scale_up(self.scale_down(nn.silu(scale))) + scale
+            gate = self.gate_up(self.gate_down(nn.silu(gate))) + gate
+            slots[self._slot] = (shift, 1.0 + scale, mx.tanh(gate))
+
+        shift, scale, gate = slots[self._slot]
+        values = x.astype(mx.float32)
+        values = values * mx.rsqrt(mx.mean(mx.square(values), axis=-1, keepdims=True) + self.eps)
+        return (values * scale + shift).astype(x.dtype), gate
+
+
+class _Float32OutputProjection:
+    weight: mx.array
+
+    def __call__(self, x: mx.array) -> mx.array:
+        # 通常のサンプラーは float32。他の入力型では元の float16 重みとの型昇格に従う。
+        weight = self.weight if x.dtype == mx.float32 else self.weight.astype(mx.float16)
+        return x @ weight.T
+
+
+def _prepare_diffusion_blocks(dit) -> None:
+    """RF サンプラーの AdaLN の係数は、時刻と型だけで決まり、文や声には依存しない。"""
+    from mlx_audio.tts.models.irodori_tts.model import IrodoriDiT, LowRankAdaLN
+
+    if not isinstance(dit, IrodoriDiT) or dit.delta_cond_module is not None:
+        return
+    layers = [layer for b in dit.blocks for layer in (b.attention_adaln, b.mlp_adaln)]
+    if not all(type(layer) is LowRankAdaLN for layer in layers):
+        return
+    original = dit.forward_with_conditions
+    for block in dit.blocks:
+        proj = block.mlp.w2
+        if type(proj) is nn.Linear and "bias" not in proj and proj.weight.dtype == mx.float16:
+            proj.weight = proj.weight.astype(mx.float32)
+            mx.eval(proj.weight)
+            proj.__class__ = _subclass(type(proj), _Float32OutputProjection)
+
+    recent = OrderedDict()
+    slots = None
+
+    def forward(x_t, t, *args, **kwargs):
+        nonlocal slots
+        # 通常の合成は CFG を含めても4行まで。大きなバッチは控えに残さない。
+        if t.size <= 4:
+            key = (t.shape, t.dtype, np.asarray(t).tobytes(), x_t.dtype)
+            slots = recent.setdefault(key, {})
+            recent.move_to_end(key)
+            if len(recent) > 16:
+                recent.popitem(last=False)
+        else:
+            slots = {}
+        try:
+            return original(x_t, t, *args, **kwargs)
+        finally:
+            slots = None
+
+    for index, layer in enumerate(layers):
+        object.__setattr__(layer, "_modulation_slots", lambda: {} if slots is None else slots)
+        object.__setattr__(layer, "_slot", index)
+        layer.__class__ = _subclass(type(layer), _TimestepAdaLN)
+    dit.forward_with_conditions = forward
+
+
+def _reuse_caption(dit) -> None:
+    """同じ caption の符号化結果を1件覚え、空の caption は長さ0の列として返す。
 
     空の caption も 512 トークン分を符号化し、DiT の注意は毎ステップその 512 個のキーも相手に
     する。マスクされたキーの重みは softmax でちょうど0になり、キーの並びの末尾にあるので、
@@ -74,13 +184,30 @@ def _drop_empty_caption(dit) -> None:
     mx.where で既定のベクトルを選ぶので、長さ0でも同じ値になる。
     """
     original = dit.encode_conditions_full
-    dtype = None
+    dtype = previous = state = None
 
     def encode(*args, **kwargs):
-        nonlocal dtype
+        nonlocal dtype, previous, state
         mask = kwargs.get("caption_mask")
-        if args or mask is None or kwargs.get("caption_input_ids") is None or bool(mx.any(mask)):
+        ids = kwargs.get("caption_input_ids")
+        if args or mask is None or ids is None:
             return original(*args, **kwargs)
+        if bool(mx.any(mask)):
+            # 同じ話し方でもトークナイザーは毎回新しい配列を返すので、値で比べる。
+            key = (
+                ids.shape,
+                ids.dtype,
+                np.asarray(ids).tobytes(),
+                mask.shape,
+                mask.dtype,
+                np.asarray(mask).tobytes(),
+            )
+            if key != previous or state is None:
+                out = original(**kwargs)
+                previous, state = key, out[4]
+                return out
+            out = original(**{**kwargs, "caption_input_ids": None, "caption_mask": None})
+            return (*out[:4], state, mask)
         if dtype is None:
             # 長さ0の列の型が違うと、つないだキーの型が昇格して計算が変わる。最初の1回は元どおり求めて型を知る
             out = original(*args, **kwargs)
@@ -135,11 +262,33 @@ def _trim_text_padding(dit) -> None:
     if not hasattr(dit, "forward_with_conditions") or not _text_trim_is_exact(dit):
         return
     original = dit.forward_with_conditions
+    trim_caption = getattr(dit.cfg, "use_caption_condition", False) and _text_trim_is_exact(
+        dit, caption=True
+    )
 
     def forward(x_t, t, text_state, text_mask, *args, kv_text=None, **kwargs):
         if kv_text is not None and (keep := _kept_text_keys(text_mask, x_t.shape[1])) is not None:
             kv_text = [(k[:, :keep], v[:, :keep]) for k, v in kv_text]
             text_state, text_mask = text_state[:, :keep], text_mask[:, :keep]
+        # caption は末尾にある。最後の有効なキーを含むブロックまでは残す。
+        caption_mask = kwargs.get("caption_mask")
+        kv_caption = kwargs.get("kv_caption")
+        if (
+            trim_caption
+            and kv_caption is not None
+            and kwargs.get("kv_speaker") is not None
+            and caption_mask is not None
+            and caption_mask.shape[1]
+            and kwargs.get("caption_state") is not None
+            and not args
+        ):
+            speaker = kwargs.get("kv_speaker")
+            prefix = x_t.shape[1] + text_mask.shape[1] + (speaker[0][0].shape[1] if speaker else 0)
+            keep = _kept_text_keys(caption_mask, prefix)
+            if keep is not None:
+                kwargs["kv_caption"] = [(k[:, :keep], v[:, :keep]) for k, v in kv_caption]
+                kwargs["caption_mask"] = caption_mask[:, :keep]
+                kwargs["caption_state"] = kwargs["caption_state"][:, :keep]
         return original(x_t, t, text_state, text_mask, *args, kv_text=kv_text, **kwargs)
 
     dit.forward_with_conditions = forward
@@ -168,7 +317,7 @@ def _kept_text_keys(text_mask: mx.array, self_keys: int) -> int | None:
 _TRIM_CHECKS = [(s, u) for s in (37, 100, 179, 211) for u in (5, 21, 90)]
 
 
-def _text_trim_is_exact(dit) -> bool:
+def _text_trim_is_exact(dit, *, caption: bool = False) -> bool:
     """この MLX で、テキストの詰め物のキーを除いても、DiT の注意がビット単位で同じ値を返すか。
 
     本物の注意の層に乱数の入力を渡し、除く前と後を比べる（行列積・マスクの作り方も本物のまま）。
@@ -180,6 +329,7 @@ def _text_trim_is_exact(dit) -> bool:
         return False
     heads, head_dim = attention.heads, attention.head_dim
     text, speaker = 256, 178
+    batch = 4 if caption else 3
     rng = np.random.default_rng(0)
 
     def normal(*shape, dtype=mx.float32):
@@ -187,13 +337,36 @@ def _text_trim_is_exact(dit) -> bool:
 
     def keys_and_values(count):
         # 本物と同じく、テキストと話者のキーは float16 で控えてあり、自分のキーは float32 で作られる
-        shape = (3, count, heads, head_dim)
+        shape = (batch, count, heads, head_dim)
         return normal(*shape, dtype=mx.float16), normal(*shape, dtype=mx.float16)
 
     k, v = keys_and_values(text)
     kv_speaker = keys_and_values(speaker)
-    speaker_mask = mx.ones((3, speaker), dtype=mx.bool_)
+    caption_kv = keys_and_values(512) if caption else None
+    speaker_mask = mx.ones((batch, speaker), dtype=mx.bool_)
     for self_keys, used in _TRIM_CHECKS:
+        if caption_kv is not None:
+            # 末尾の caption も、実際のキーの並びで同じ答えになる MLX だけで短縮する。
+            mask = np.zeros((batch, 512), bool)
+            mask[:-1, :used] = True
+            cap_mask = mx.array(mask)
+            keep = _kept_text_keys(cap_mask, self_keys + text + speaker)
+            if keep is None:
+                continue
+            ck, cv = caption_kv
+            args = (
+                normal(batch, self_keys, heads * head_dim),
+                mx.ones((batch, text), dtype=mx.bool_),
+                precompute_freqs_cis(head_dim, self_keys),
+                (k, v),
+                kv_speaker,
+                speaker_mask,
+            )
+            full = attention(*args, (ck, cv), cap_mask)
+            trimmed = attention(*args, (ck[:, :keep], cv[:, :keep]), cap_mask[:, :keep])
+            if not mx.array_equal(full, trimmed).item():
+                return False
+            continue
         mask = np.zeros((3, text), bool)
         mask[:2, :used] = True  # 3行目はテキストを外した CFG の行
         text_mask = mx.array(mask)
