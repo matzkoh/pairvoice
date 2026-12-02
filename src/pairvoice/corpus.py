@@ -24,37 +24,46 @@ ARCHIVES_FILENAME = "archives.jsonl"
 
 # 同じファイルへの追記が重なると、改行を補う判定と書き込みの間に割り込まれて行がくっつく
 _append_lock = threading.Lock()
-# 読んだ行を (更新時刻, 大きさ) と組で覚える。studio はコーパスを数百件ずつのページで
-# 並べて取りに来るので、覚えないとページの数だけ全行を解析し直し、要約や合成と競る
-_read_cache: dict[Path, tuple[tuple[int, int], list[dict]]] = {}
 
 
-def read_jsonl(path: Path) -> list[dict]:
-    """壊れた行は飛ばす。無ければ空。返す行は覚えておいたものなので書き換えない。"""
-    try:
-        stat = path.stat()
-    except OSError:
-        return []
-    key = (stat.st_mtime_ns, stat.st_size)
-    cached = _read_cache.get(path)
-    if cached is not None and cached[0] == key:
-        return cached[1]
-    try:
-        # 追記の途中で切れた行はマルチバイトの途中で終わることがある。置換して読み、
-        # その行は JSON として壊れているので下で落ちる
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return []
-    records = []
+def _records(text: str) -> Iterable[dict]:
     for line in text.splitlines():
         try:
             record = json.loads(line)
         except json.JSONDecodeError:
             continue
         if isinstance(record, dict):
-            records.append(record)
-    _read_cache[path] = (key, records)
-    return records
+            yield record
+
+
+def _cached_jsonl[T](collect: Callable[[Iterable[dict]], T]) -> Callable[[Path], T]:
+    # ページをめくるたびに全行を解析し、レビューやアーカイブを集計し直すのを避ける。
+    cache: dict[Path, tuple[tuple[int, int, int, int], T]] = {}
+
+    def read(path: Path) -> T:
+        try:
+            stat = path.stat()
+            key = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            cached = cache.get(path)
+            if cached is not None and cached[0] == key:
+                return cached[1]
+            # 追記の途中で切れたマルチバイト文字は置換し、壊れた行だけを飛ばす。
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return collect(())
+        result = collect(_records(text))
+        cache[path] = (key, result)
+        return result
+
+    return read
+
+
+_rows = _cached_jsonl(list[dict])
+
+
+def read_jsonl(path: Path) -> list[dict]:
+    """壊れた行は飛ばす。無ければ空。返す行は覚えておいたものなので書き換えない。"""
+    return _rows(path)
 
 
 def append_jsonl(path: Path, records: Iterable[dict]) -> None:
@@ -74,18 +83,20 @@ def append_jsonl(path: Path, records: Iterable[dict]) -> None:
         handle.write(lines.encode("utf-8"))
 
 
-def latest_reviews(data_root: Path) -> dict[str, dict]:
+@_cached_jsonl
+def _reviews(records: Iterable[dict]) -> dict[str, dict]:
     """message_id ごとの最新のレビュー（取り消しの "none" も含む）。"""
     return {
         r["message_id"]: r
-        for r in read_jsonl(data_root / REVIEWS_FILENAME)
+        for r in records
         if isinstance(r.get("message_id"), str) and r["message_id"]
     }
 
 
-def archived_ids(data_root: Path) -> set[str]:
+@_cached_jsonl
+def _archives(records: Iterable[dict]) -> set[str]:
     archived: set[str] = set()
-    for a in read_jsonl(data_root / ARCHIVES_FILENAME):
+    for a in records:
         message_id = a.get("message_id")
         if not isinstance(message_id, str) or not message_id:
             continue
@@ -95,6 +106,14 @@ def archived_ids(data_root: Path) -> set[str]:
         else:
             archived.discard(message_id)
     return archived
+
+
+def latest_reviews(data_root: Path) -> dict[str, dict]:
+    return _reviews(data_root / REVIEWS_FILENAME).copy()
+
+
+def archived_ids(data_root: Path) -> set[str]:
+    return _archives(data_root / ARCHIVES_FILENAME).copy()
 
 
 def corpus_time(ts: object) -> datetime | None:
@@ -120,8 +139,8 @@ def corpus_page(
     prompt_since は、いま使っている声のプロンプトが動き出した時刻（画面に出す境界）。
     """
     corpus = read_jsonl(data_root / CORPUS_FILENAME)
-    reviews = latest_reviews(data_root)
-    archived = archived_ids(data_root)
+    reviews = _reviews(data_root / REVIEWS_FILENAME)
+    archived = _archives(data_root / ARCHIVES_FILENAME)
     # 新しい順の [offset, offset + limit) を、追記順の列の後ろから取る
     end = max(len(corpus) - offset, 0)
     # 返すページの分だけ突き合わせる（クライアントは全件を数ページに分けて取りに来る）
@@ -141,35 +160,37 @@ def corpus_counts(data_root: Path, since_for: SinceFor) -> dict[str, int]:
 
     アーカイブ済みはアーカイブだけに、旧プロンプトの読み上げは stale だけに数える。
     """
-    reviews = latest_reviews(data_root)
-    archived = archived_ids(data_root)
+    reviews = _reviews(data_root / REVIEWS_FILENAME)
+    archived = _archives(data_root / ARCHIVES_FILENAME)
     counts = dict.fromkeys(("all", "unreviewed", "bad", "archived", "stale"), 0)
     for entry in read_jsonl(data_root / CORPUS_FILENAME):
-        status = _status(entry, reviews, archived, since_for)
-        if status["archived"]:
+        message_id = entry.get("message_id")
+        if message_id in archived:
             counts["archived"] += 1
-        elif status["stale"]:
+        elif _is_stale(entry, since_for):
             counts["stale"] += 1
         else:
             counts["all"] += 1
-            if status["verdict"] is None:
+            review = _review(message_id, reviews)
+            if review is None:
                 counts["unreviewed"] += 1
-            elif status["verdict"] == "bad":
+            elif review["verdict"] == "bad":
                 counts["bad"] += 1
     return counts
 
 
-def _status(entry: dict, reviews: dict[str, dict], archived: set[str], since_for: SinceFor) -> dict:
-    """読み上げの記録1件の、最新のレビュー・アーカイブ・旧プロンプトかどうか。"""
-    message_id = entry.get("message_id")
+def _review(message_id: object, reviews: dict[str, dict]) -> dict | None:
     review = reviews.get(message_id) if isinstance(message_id, str) else None
     # 取り消し（none）は未レビューと同じ扱いにし、理想の出力も出さない
-    verdict = review.get("verdict") if review is not None else None
-    if verdict not in ("good", "bad"):
-        verdict = None
+    return review if review is not None and review.get("verdict") in ("good", "bad") else None
+
+
+def _status(entry: dict, reviews: dict[str, dict], archived: set[str], since_for: SinceFor) -> dict:
+    message_id = entry.get("message_id")
+    review = _review(message_id, reviews)
     return {
-        "verdict": verdict,
-        "ideal": review.get("ideal") if review is not None and verdict is not None else None,
+        "verdict": review["verdict"] if review is not None else None,
+        "ideal": review.get("ideal") if review is not None else None,
         "archived": message_id in archived,
         "stale": _is_stale(entry, since_for),
     }
