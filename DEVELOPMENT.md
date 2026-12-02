@@ -1,6 +1,6 @@
 # pairvoice の開発
 
-使う側の説明は [README](README.md)。開発の決まりごと（不変条件と落とし穴）は [CLAUDE.md](CLAUDE.md) にある。
+使う側の説明は [README](README.md)。開発の決まりごと（不変条件と落とし穴）は [AGENTS.md](AGENTS.md) にある。Claude Code は v2.1.277 以降でこの指示を読み込む。個人用の指示を置いている場合は、ルートの `CLAUDE.local.md` を `AGENTS.local.md` にリネームする。
 
 ## 構成
 

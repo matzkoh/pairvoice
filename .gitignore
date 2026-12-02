@@ -11,3 +11,5 @@ studio/.vitest/
 # LemmaScript の regen が途中で残す状態（studio/verify）
 *.dfy.base
 *.dfy.merged
+
+/AGENTS.local.md
