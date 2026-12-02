@@ -1,0 +1,10 @@
+{
+  "name": "pairvoice",
+  "plugins": [
+    {
+      "name": "pairvoice",
+      "source": { "source": "local", "path": "./plugin" },
+      "category": "Productivity"
+    }
+  ]
+}

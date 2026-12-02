@@ -1,6 +1,6 @@
 # pairvoice
 
-**Claude Code の返事を、ひと言の日本語にして読み上げる。**
+**Claude Code や Codex の返事を、ひと言の日本語にして読み上げる。**
 
 https://github.com/user-attachments/assets/b3312ddb-032b-4756-ae3b-ee9a5835bfc6
 
@@ -31,15 +31,15 @@ pairvoice は、返事をこのように2文ほどの日本語に縮めてから
 ## しくみ
 
 ```
-Claude Code ──（プラグインのフック）──▶ 常駐サーバー ──▶ 要約 ──▶ 音声合成 ──▶ 再生
+Claude Code / Codex ──（プラグインのフック）──▶ 常駐サーバー ──▶ 要約 ──▶ 音声合成 ──▶ 再生
                                           │
                                           └─ studio（ブラウザ）で指示と辞書と声を育てる
 ```
 
-Claude Code に入れるプラグインが返事を受け取り、手元で常駐するサーバーに要約と音声合成を頼んで再生する。
+Claude Code や Codex に入れるプラグインが返事を受け取り、手元で常駐するサーバーに要約と音声合成を頼んで再生する。
 サーバーは `127.0.0.1` にだけ待ち受ける。
 
-API に認証は無い。ブラウザで開いた外部のページ（別のポートで動くローカルのページを含む）からの要求は断るが、同じ Mac で `127.0.0.1` に繋げるプロセスは誰でも API を使える。読み上げの記録には Claude Code の返事がそのまま残る。Mac を自分ひとりで使い、信頼できないアプリを入れない前提で使う。次の場合は使わない。
+API に認証は無い。ブラウザで開いた外部のページ（別のポートで動くローカルのページを含む）からの要求は断るが、同じ Mac で `127.0.0.1` に繋げるプロセスは誰でも API を使える。読み上げの記録には Claude Code や Codex の返事がそのまま残る。Mac を自分ひとりで使い、信頼できないアプリを入れない前提で使う。次の場合は使わない。
 
 - 同じ Mac に別のユーザーアカウントがある。その人は API で記録を読め、pairvoice が止まっている間にポートを取れば返事を受け取れる
 - サンドボックスのアプリなど、ファイルは読めないがネットワークには繋げるアプリを信頼していない。そのアプリも API で記録を読める
@@ -65,14 +65,25 @@ pairvoice warmup
 メニューバーにアイコンが出る。
 
 `pairvoice warmup` は、モデルをダウンロード（初回だけ、約 15GB）して読み込み、終わるまで待つ。
-終わる前に来た Claude Code の返事は読み上げない。
+終わる前に来た Claude Code や Codex の返事は読み上げない。
 
-**3. Claude Code にプラグインを入れて、Claude Code を起動し直す**
+**3. 使うエージェントにプラグインを入れる**
+
+Claude Code では次を実行して起動し直す。
 
 ```
 /plugin marketplace add matzkoh/pairvoice
 /plugin install pairvoice@pairvoice
 ```
+
+Codex ではターミナルで次を実行する。
+
+```bash
+codex plugin marketplace add matzkoh/pairvoice
+codex plugin add pairvoice@pairvoice
+```
+
+Codex の新しいセッションで `/hooks` を開き、pairvoice の `UserPromptSubmit` と `Stop` を確認して信頼する。プロンプトを送るとモデルを準備し、ターンが終わると最終回答を読み上げる。
 
 モデルの準備の進み具合は `pairvoice status` で見られる。
 
@@ -290,6 +301,8 @@ claude plugin marketplace update pairvoice
 claude plugin update pairvoice@pairvoice
 ```
 
+Codex のプラグインは `codex plugin marketplace upgrade pairvoice` で配布元を更新し、`codex plugin add pairvoice@pairvoice` で入れ直す。
+
 ## うまく鳴らないとき
 
 - **何も鳴らない**: `pairvoice status` を見る
@@ -307,7 +320,7 @@ claude plugin update pairvoice@pairvoice
 
 ## やめるとき
 
-Claude Code で `/plugin uninstall pairvoice@pairvoice`、続けて次を実行する。
+Claude Code では `/plugin uninstall pairvoice@pairvoice`、Codex では `codex plugin remove pairvoice@pairvoice` で外す。常駐サーバーも外すときは次を実行する。
 
 ```bash
 pairvoice uninstall          # 常駐の登録を外す

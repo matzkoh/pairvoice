@@ -1,0 +1,15 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "pairvoice",
+  "version": "0.31.0",
+  "description": "Codex の最終回答をローカルの pairvoice で要約・音声化して読み上げる",
+  "author": {
+    "name": "matzkoh"
+  },
+  "license": "MIT",
+  "extensions": {
+    "com.openai": {
+      "hooks": "./hooks/codex.json"
+    }
+  }
+}

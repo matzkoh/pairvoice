@@ -1,0 +1,24 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "curl -s -m 2 -X POST -H 'Content-Type: application/json' -d '{\"respect_mute\":true}' \"$(pairvoice url)/api/warmup\" </dev/null >/dev/null 2>&1 &"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${PLUGIN_ROOT}/hooks/speak-summary.sh\""
+          }
+        ]
+      }
+    ]
+  }
+}

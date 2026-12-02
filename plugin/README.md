@@ -1,6 +1,6 @@
 # pairvoice プラグイン
 
-Claude Code の `MessageDisplay` フック。アシスタントの出力を pairvoice の常駐サーバー
+Claude Code の `MessageDisplay` と Codex の `Stop` に対応するプラグイン。アシスタントの出力を pairvoice の常駐サーバー
 （接続先は `pairvoice url` で出る）で要約・音声化し、常駐サーバーが再生する。サーバー本体はこのプラグインに含まれないので、
 先にリポジトリの README に沿って起動しておく。
 
@@ -14,6 +14,17 @@ Claude Code の `MessageDisplay` フック。アシスタントの出力を pair
 `claude -p` や Agent SDK のアプリから動くセッションでは、どちらのフックも何もしない（スクリプトやエージェントから呼ばれた返事は読み上げない）。
 
 ## インストール
+
+Codex ではターミナルで次を実行する。
+
+```bash
+codex plugin marketplace add matzkoh/pairvoice
+codex plugin add pairvoice@pairvoice
+```
+
+Codex の新しいセッションで `/hooks` を開き、pairvoice の `UserPromptSubmit` と `Stop` を確認して信頼する。プロンプトを送るとモデルを準備し、ターンが終わると最終回答を読み上げる。
+
+Claude Code では次を実行する。
 
 ```
 /plugin marketplace add matzkoh/pairvoice

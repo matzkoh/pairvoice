@@ -1,5 +1,5 @@
 #!/bin/bash
-# MessageDisplay hook: アシスタントのテキスト出力を pairvoice で要約・音声化して読み上げる。
+# MessageDisplay / Stop hook: アシスタントのテキスト出力を pairvoice で要約・音声化して読み上げる。
 # 失敗しても Claude Code 本体の動作に影響しないよう、常に exit 0 で終わる。
 #
 # 要約・音声化・再生・記録（corpus.jsonl）は pairvoice の /narrate がまとめて行う。
@@ -51,6 +51,10 @@ cleanup_old_seen_markers() {
 parse_input() {
   local raw="$1" full header
   full=$(printf '%s' "$raw" | jq -r '
+    if .hook_event_name == "Stop" then
+      {final: true, message_id: (if (.turn_id // "") == "" then "" else "codex-" + .turn_id end),
+       session_id, delta: .last_assistant_message}
+    else . end |
     ([(.final | tostring), (.message_id // ""), (.session_id // "")] | join("\u001f"))
     + "\n" + (.delta // "")
   ' 2>/dev/null)
