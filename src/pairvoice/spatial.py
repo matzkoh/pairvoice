@@ -25,10 +25,11 @@ from __future__ import annotations
 
 import wave
 from collections.abc import Callable
-from functools import cache
+from functools import cache, lru_cache
 from pathlib import Path
 
 import numpy as np
+from scipy.fft import irfft, next_fast_len, rfft
 from scipy.signal import butter, fftconvolve, sosfilt
 
 from .wav import pcm_wav
@@ -165,6 +166,13 @@ def soft_clip(x: np.ndarray) -> np.ndarray:
     return rounded
 
 
+@lru_cache(maxsize=4)
+def _room_spectrum(rate: int, fft_length: int) -> np.ndarray:
+    """同じ長さの波形が続くとき、左右の響きの周波数成分を使い回す。"""
+    impulse = room(rate).T * 10 ** (OUTSIDE_STREAM_DB / 20)
+    return rfft(impulse, n=fft_length)
+
+
 class OutsideStream:
     """outside の響きを、届いた波形に順に掛ける。
 
@@ -173,12 +181,15 @@ class OutsideStream:
     """
 
     def __init__(self, rate: int) -> None:
-        self._room = room(rate) * 10 ** (OUTSIDE_STREAM_DB / 20)
-        self._tail = np.zeros((len(self._room) - 1, 2))
+        self._rate = rate
+        self._tail = np.zeros((len(room(rate)) - 1, 2))
 
     def push(self, samples: np.ndarray) -> np.ndarray:
         """モノラルを、同じ長さの2ch にする。"""
-        wet = fftconvolve(np.asarray(samples, np.float64)[:, None], self._room, axes=0)
+        length = len(samples) + len(self._tail)
+        fft_length = next_fast_len(length, real=True)
+        signal = rfft(np.asarray(samples, np.float64), n=fft_length)
+        wet = irfft(signal * _room_spectrum(self._rate, fft_length), n=fft_length)[:, :length].T
         wet[: len(self._tail)] += self._tail
         # 写しにして、掛けた波形の分まで次に届くときまで抱えない
         self._tail = wet[len(samples) :].copy()
