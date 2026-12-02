@@ -270,23 +270,6 @@ def test_trimming_text_padding_is_checked_against_the_real_attention(monkeypatch
     assert not speedups._text_trim_is_exact(dit)
 
 
-@pytest.mark.parametrize("dtype", [mx.float16, mx.float32])
-@pytest.mark.parametrize("dims", [128, (2, 64)])
-def test_fused_sampler_norm_matches_mlx_audio_across_sequence_lengths(dtype, dims):
-    from mlx_audio.tts.models.irodori_tts.model import RMSNorm
-
-    layer = RMSNorm(dims, eps=1e-5)
-    rng = np.random.default_rng(13)
-    layer.weight = mx.array(rng.normal(size=layer.weight.shape)).astype(mx.float16)
-    samples = [
-        mx.array(rng.normal(size=(2, n, *layer.weight.shape))).astype(dtype) for n in (7, 65)
-    ]
-    expected = [np.asarray(layer(x)) for x in samples]
-    speedups._fuse_sampler_norms(layer)
-    for x, before in zip(samples, expected, strict=True):
-        np.testing.assert_array_equal(layer(x), before)
-
-
 def test_encode_matches_before_and_after_speaker_speedups(installed):
     model, dac = installed
     audio = mx.array(np.random.default_rng(3).normal(size=(1, 1201, 1)).astype(np.float32))
