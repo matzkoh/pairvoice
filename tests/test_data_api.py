@@ -398,6 +398,7 @@ def test_patch_updates_name_and_snapshots_caption(client):
         "name": "新しい名前",
         "caption": "早口",
         "source": "upload",
+        "sref_seed": None,
         "created_at": "",
         "tone": "",
         "members": [],
@@ -623,8 +624,9 @@ class WritingTTS(FakeTTS):
         mix=None,
         style=None,
         unmuffle=0.0,
+        sref_tokens=None,
     ):
-        super().speak(text, caption, sampler, design, profile_id, mix, style, unmuffle)
+        super().speak(text, caption, sampler, design, profile_id, mix, style, unmuffle, sref_tokens)
         path = self.root / "generations" / f"{len(self.calls)}.wav"
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(make_wav(b"\x01\x00" * 3))
@@ -1034,8 +1036,9 @@ class BandTTS(FakeTTS):
         mix=None,
         style=None,
         unmuffle=0.0,
+        sref_tokens=None,
     ):
-        super().speak(text, caption, sampler, design, profile_id, mix, style, unmuffle)
+        super().speak(text, caption, sampler, design, profile_id, mix, style, unmuffle, sref_tokens)
         muffled = self.fixed_at is None or unmuffle < self.fixed_at
         relative = f"generations/band-{len(self.calls)}.wav"
         path = self.root / relative

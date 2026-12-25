@@ -86,10 +86,14 @@ class _ConditionCache:
     speaker: mx.array | None
     cond: V5Conditions
     context: ContextKV
+    with_summary: bool = False
 
     def can_reuse_caption(self, caption: str, speaker: mx.array | None) -> bool:
         # 同じ caption でも、声を作るときは Voice、声を使うときは Style になる。
         return self.caption == caption and (self.speaker is None) == (speaker is None)
+
+    def can_reuse_speaker(self, speaker: mx.array | None, with_summary: bool) -> bool:
+        return self.speaker is speaker and self.with_summary == with_summary
 
 
 class PddModel(Model):
@@ -127,14 +131,20 @@ class PddModel(Model):
         )
 
     def _conditions(
-        self, text_ids: mx.array, text_mask: mx.array, caption: str, speaker: mx.array | None
+        self,
+        text_ids: mx.array,
+        text_mask: mx.array,
+        caption: str,
+        speaker: mx.array | None,
+        *,
+        with_summary: bool = False,
     ) -> tuple[V5Conditions, ContextKV]:
         # 本文は毎回変わる。ランダムの声でも、話し方はそのまま使える。
         prev = self._previous
         if prev is not None and prev.can_reuse_caption(caption, speaker):
             cond = prev.cond.with_text(self.model.encode_text(text_ids, text_mask), text_mask)
             context = {**prev.context, "text": self.model.project_condition("text", cond.text)}
-            if prev.speaker is speaker:
+            if prev.can_reuse_speaker(speaker, with_summary):
                 return cond, context
         else:
             cond = self._encode_conditions(text_ids, text_mask, caption, speaker)
@@ -142,20 +152,22 @@ class PddModel(Model):
 
         if speaker is not None:
             state = speaker.astype(self.model.dtype)
-            cond = cond.with_speaker(
-                *prepend_masked_mean_token(state, mx.ones(state.shape[:2], mx.bool_))
-            )
+            mask = mx.ones(state.shape[:2], mx.bool_)
+            # Sref の先頭には、平均の代わりに学習したトークンが既にある。
+            if not with_summary:
+                state, mask = prepend_masked_mean_token(state, mask)
+            cond = cond.with_speaker(state, mask)
         if context is None:
             context = self.model.project_context(cond)
         else:
             context["speaker"] = self.model.project_condition("speaker", cond.speaker)
         # 長文では各層の本文のキーと値だけで約 60 MB になる。次に使う分だけを残す。
         reusable = {name: kv for name, kv in context.items() if name != "text"}
-        self._previous = _ConditionCache(caption, speaker, cond, reusable)
+        self._previous = _ConditionCache(caption, speaker, cond, reusable, with_summary)
         return cond, context
 
     def _generate_latents_v5(
-        self, text: str, *, options: dict, caption=None, speaker=None, **kwargs
+        self, text: str, *, options: dict, caption=None, speaker=None, with_summary=False, **kwargs
     ):
         _check_v5_options(options, kwargs)
         config = self.config
@@ -168,7 +180,9 @@ class PddModel(Model):
             config.max_text_length,
             add_bos=config.dit.text_add_bos,
         )
-        cond, context = self._conditions(text_ids, text_mask, caption or "", speaker)
+        cond, context = self._conditions(
+            text_ids, text_mask, caption or "", speaker, with_summary=with_summary
+        )
         frames, samples = self._v5_target_length(
             cond=cond,
             new_ids=text_ids,

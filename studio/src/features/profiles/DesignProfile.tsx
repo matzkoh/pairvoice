@@ -3,22 +3,23 @@ import { useState } from 'react'
 import { PlayButton } from '@/components/PlayButton'
 import { SPOKEN } from '@/components/spoken'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
 import type { SamplerOverrides } from '@/lib/api-types'
 import { audioFileUrl } from '@/lib/speak'
 
 import { Field } from './Field'
-import { createFromTake } from './mixSynth'
+import { createFromSref, createFromTake } from './mixSynth'
 import type { ProfileStatus } from './queries'
 import { initialValues, MAX_CANDIDATES } from './samplerKnobs'
 import { SaveAsProfile } from './SaveAsProfile'
 import { useAnchoredText } from './useAnchoredText'
-import { type Take, useTakes } from './useTakes'
+import { SREF_SEED_LIMIT, type Take, useTakes } from './useTakes'
 
 type Props = {
+  sref?: boolean
   initialCaption: string
-  // 候補に読ませる文。選んだ候補の声をそのまま保存し、この音声は参照音声の頭にもなる。pairvoice が申告する
-  // （既定の声を自動で作るときと同じ文。止まっている間は空）
+  // 候補に読ませる文。pairvoice が止まっている間は空。
   anchorText: string
   sampler?: SamplerOverrides
   pairvoiceDown: boolean
@@ -27,9 +28,9 @@ type Props = {
   onCreated: (id: string) => void
 }
 
-// caption だけで声を作ると、seed ごとに別人の声になる。候補を並べて聞き比べ、
-// 気に入った1つの音声を参照音声として保存する（以後はその声でクローンするので揃う）
+// caption から作るときは試聴音声、声質ガチャでは声のシードから、選んだ声を保存する。
 export function DesignProfile({
+  sref = false,
   initialCaption,
   anchorText,
   sampler,
@@ -41,71 +42,108 @@ export function DesignProfile({
   const [caption, setCaption] = useState(initialCaption)
   const [text, setText] = useAnchoredText(anchorText)
   const [count, setCount] = useState(3)
+  const [seedText, setSeedText] = useState('')
+  const seed = seedText.trim() === '' ? null : Number(seedText)
+  const validSeed = seed === null || (/^\d+$/.test(seedText.trim()) && seed < SREF_SEED_LIMIT)
+  const mode = sref ? 'sref' : 'design'
+  const candidateCount = seed === null ? count : 1
   const { takes, running, start, stop } = useTakes({
     onReady: (relativePath) => onPlay(audioFileUrl(relativePath)),
   })
-  const canGenerate = !running && !pairvoiceDown && caption.trim() !== '' && text.trim() !== ''
+  const canGenerate =
+    !running && !pairvoiceDown && text.trim() !== '' && (sref ? validSeed : caption.trim() !== '')
 
   function generate() {
     if (!canGenerate) return
     start({
-      // サンプラーは config.toml の値のまま（seed だけテイクごとに振る）
       input: {
         text,
-        caption: caption.trim(),
+        caption: sref ? '' : caption.trim(),
         values: initialValues(sampler),
         sampler: {},
-        design: true,
+        mode,
       },
-      count,
-      seedBase: null,
+      count: candidateCount,
+      seedBase: seed,
     })
   }
 
   return (
     <div className="max-w-2xl space-y-5">
-      <Field
-        label="caption"
-        htmlFor="design-caption"
-        hint="作りたい声の高さや声質を書きます。保存後にプロファイルの caption で話し方を指定できます。"
-      >
-        <Textarea
-          id="design-caption"
-          rows={3}
-          value={caption}
-          placeholder="若い女性の声。やや低めで、丸く温かい声。"
-          onChange={(e) => setCaption(e.target.value)}
-        />
-      </Field>
+      {sref ? (
+        <Field
+          label="声のシード"
+          htmlFor="sref-seed"
+          hint="空欄ならランダムに声を作ります。同じ番号で別の文も試せます。"
+        >
+          <div className="flex items-center gap-2">
+            <Input
+              id="sref-seed"
+              className="max-w-48 font-mono"
+              inputMode="numeric"
+              placeholder="ランダム"
+              value={seedText}
+              aria-invalid={!validSeed}
+              onChange={(e) => setSeedText(e.target.value)}
+            />
+            {seed !== null && (
+              <Button variant="ghost" size="sm" onClick={() => setSeedText('')}>
+                ランダムに戻す
+              </Button>
+            )}
+          </div>
+          {!validSeed && (
+            <p className="text-xs text-destructive">0〜999999999 の整数を入力してください。</p>
+          )}
+        </Field>
+      ) : (
+        <Field
+          label="caption"
+          htmlFor="design-caption"
+          hint="作りたい声の高さや声質を書きます。保存後にプロファイルの caption で話し方を指定できます。"
+        >
+          <Textarea
+            id="design-caption"
+            rows={3}
+            value={caption}
+            placeholder="若い女性の声。やや低めで、丸く温かい声。"
+            onChange={(e) => setCaption(e.target.value)}
+          />
+        </Field>
+      )}
       <Field
         label="候補"
-        hint="caption から seed だけ変えた候補を作ります。選んだ候補の声をそのまま保存します。"
+        hint={
+          sref
+            ? '初回のみ Sref のモデル（約103 MB）をダウンロードします。'
+            : 'caption から seed だけ変えた候補を作ります。選んだ候補の声をそのまま保存します。'
+        }
       >
         <div className="tray space-y-3">
           <div>
-            <label htmlFor="design-text" className="mb-1.5 block text-xs text-muted-foreground">
+            <label htmlFor={`${mode}-text`} className="mb-1.5 block text-xs text-muted-foreground">
               候補に読ませる文
             </label>
             <Textarea
-              id="design-text"
+              id={`${mode}-text`}
               rows={2}
               className={SPOKEN}
               value={text}
               onChange={(e) => setText(e.target.value)}
             />
           </div>
-          <div className="flex items-center gap-3">
-            <label htmlFor="design-count" className="text-xs text-muted-foreground">
-              候補数 <span className="font-mono text-foreground">{count}</span>
+          <div className="flex flex-wrap items-center gap-3">
+            <label htmlFor={`${mode}-count`} className="text-xs text-muted-foreground">
+              候補数 <span className="font-mono text-foreground">{candidateCount}</span>
             </label>
             <input
-              id="design-count"
+              id={`${mode}-count`}
               type="range"
               min={1}
               max={MAX_CANDIDATES}
               step={1}
-              value={count}
-              disabled={running}
+              value={candidateCount}
+              disabled={running || seed !== null}
               onChange={(e) => setCount(Number(e.target.value))}
             />
             <Button
@@ -115,7 +153,7 @@ export function DesignProfile({
               disabled={!running && !canGenerate}
               onClick={running ? stop : generate}
             >
-              {running ? '中止' : '候補を作る'}
+              {running ? '中止' : sref ? '声を引く' : '候補を作る'}
             </Button>
           </div>
           {pairvoiceDown && (
@@ -127,6 +165,7 @@ export function DesignProfile({
                 <CandidateRow
                   key={take.id}
                   take={take}
+                  onUseSeed={sref ? () => setSeedText(String(take.seed)) : undefined}
                   onPlay={onPlay}
                   onStatus={onStatus}
                   onCreated={onCreated}
@@ -142,16 +181,17 @@ export function DesignProfile({
 
 type RowProps = {
   take: Take
+  onUseSeed?: () => void
   onPlay: (url: string) => void
   onStatus: (status: ProfileStatus) => void
   onCreated: (id: string) => void
 }
 
-function CandidateRow({ take, onPlay, onStatus, onCreated }: RowProps) {
+function CandidateRow({ take, onUseSeed, onPlay, onStatus, onCreated }: RowProps) {
   const relativePath = take.relativePath
 
   return (
-    <li className="flex items-center gap-2">
+    <li className="flex flex-wrap items-center gap-2">
       <PlayButton
         size="sm"
         aria-label={`候補 #${take.id} を再生`}
@@ -160,6 +200,11 @@ function CandidateRow({ take, onPlay, onStatus, onCreated }: RowProps) {
       />
       <span className="text-sm font-medium">#{take.id}</span>
       <span className="font-mono text-xs text-muted-foreground">seed {take.seed}</span>
+      {onUseSeed && take.status === 'done' && (
+        <Button variant="ghost" size="sm" onClick={onUseSeed}>
+          この番号を使う
+        </Button>
+      )}
       {take.status === 'waiting' && <span className="text-xs text-muted-foreground">待機中</span>}
       {take.status === 'running' && <span className="text-xs text-muted-foreground">生成中…</span>}
       {take.status === 'error' && <span className="text-xs text-destructive">{take.message}</span>}
@@ -167,8 +212,11 @@ function CandidateRow({ take, onPlay, onStatus, onCreated }: RowProps) {
         <div className="ml-auto">
           <SaveAsProfile
             label={`候補 #${take.id}`}
-            // 選んだテイクの声の表現をそのまま残す（つないだ参照音声から写し直すより、テイクに近い）
-            create={(name) => createFromTake(name, relativePath, take.seed)}
+            create={(name) =>
+              take.input.mode === 'sref'
+                ? createFromSref(name, take.seed)
+                : createFromTake(name, relativePath, take.seed)
+            }
             onStatus={onStatus}
             onCreated={onCreated}
           />

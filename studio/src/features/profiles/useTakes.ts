@@ -8,14 +8,14 @@ import { speakOnce } from '@/lib/speak'
 import type { SamplerValues } from './samplerKnobs'
 
 // values はフォームの生の値（TOML に書き出すため）、sampler は送信用に変換した値。
-// design はプロファイル作成の候補づくりで、参照音声を使わず caption だけで声を作る。
+// design は caption から、sref は声のシードから新しい声を作る。
 // profileId は試聴で鳴らすプロファイル（その参照音声でクローンする）
 export type TakeInput = {
   text: string
   caption: string
   values: SamplerValues
   sampler: SamplerOverrides
-  design?: boolean
+  mode?: 'design' | 'sref'
   profileId?: string
 }
 
@@ -33,6 +33,8 @@ export type Take = {
 export type TakeRequest = { input: TakeInput; count: number; seedBase: number | null }
 
 const SEED_MAX = 2 ** 31 - 1
+// Sref の公開デモと同じ範囲。音声合成用の seed とは別に振る。
+export const SREF_SEED_LIMIT = 1_000_000_000
 
 // seed を埋めてあれば連番にする。同じ設定で「隣の seed も聞く」という使い方が多く、
 // 何を聞いたかを後から辿れる。空欄なら候補ごとに乱数を振る。
@@ -40,11 +42,12 @@ export function seedsFor(
   base: number | null,
   count: number,
   random: () => number = Math.random,
+  limit = SEED_MAX,
 ): number[] {
   return Array.from({ length: count }, (_, i) =>
     // + i の分だけ範囲を狭めておかないと、乱数が SEED_MAX 近くを引いたときに
     // 最後の候補（i = count - 1）の seed が SEED_MAX を超えうる
-    base === null ? Math.floor(random() * (SEED_MAX - count + 1)) + i : base + i,
+    base === null ? Math.floor(random() * (limit - count + 1)) + i : base + i,
   )
 }
 
@@ -112,11 +115,14 @@ export function useTakes({ onReady }: Options = {}) {
     })
     const startedAt = performance.now()
     try {
+      const sref = take.input.mode === 'sref'
       const result = await speakOnce({
         text: take.input.text,
         caption: take.input.caption,
-        sampler: { ...take.input.sampler, rng_seed: take.seed },
-        design: take.input.design,
+        // 声質ガチャでは読み方の乱数を固定し、声だけ変えて比べる。
+        sampler: sref ? take.input.sampler : { ...take.input.sampler, rng_seed: take.seed },
+        sref_seed: sref ? take.seed : undefined,
+        design: take.input.mode === 'design',
         voice: take.input.profileId,
       })
       patch(take.id, {
@@ -136,7 +142,8 @@ export function useTakes({ onReady }: Options = {}) {
     // 実行中に積むと、待機テイクだけが増えて誰も走らせない状態になる
     if (busy.current) return
     stopped.current = false
-    const created: Take[] = seedsFor(req.seedBase, req.count).map((seed) => ({
+    const limit = req.input.mode === 'sref' ? SREF_SEED_LIMIT : SEED_MAX
+    const created: Take[] = seedsFor(req.seedBase, req.count, Math.random, limit).map((seed) => ({
       id: nextId(),
       seed,
       status: 'waiting',

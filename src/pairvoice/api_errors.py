@@ -18,6 +18,7 @@ from .lifecycle import Superseded
 from .narration import NoJapaneseSummary, NothingToSay
 from .profiles import ProfileInUse, ProfileNotFound, ProfileRejected, TakeRejected
 from .prompt import PromptMissing
+from .sref import Unsupported as SrefUnsupported
 from .styles import StyleInvalid, StyleNotFound, StyleRejected
 from .tts import AudioNotFound, UnmuffleUnsupported
 from .wav import WavFormatError
@@ -52,6 +53,7 @@ _ERRORS: dict[type[Exception], tuple[int, str, bool]] = {
     ProfileRejected: (400, "invalid_profile", True),
     AudioNotFound: (404, "audio_not_found", False),
     UnmuffleUnsupported: (409, "unmuffle_unsupported", True),
+    SrefUnsupported: (409, "sref_unsupported", True),
     InvalidVersion: (400, "invalid_version", False),
     VersionNotFound: (404, "version_not_found", False),
     WavFormatError: (400, "invalid_take", True),

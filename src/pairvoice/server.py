@@ -25,7 +25,7 @@ from .audio_state import AudioProbe
 from .config import API_PREFIX, Config
 from .corpus_api import corpus_router
 from .curate import MlxCurateBackend
-from .data_api import DataAudioPath, MixPart, data_router, read_wav_body
+from .data_api import DataAudioPath, MixPart, SrefSeed, data_router, read_wav_body
 from .lifecycle import Engine, ModelUnavailable, MutedError, limit_mlx_cache
 from .llm import MlxLmBackend
 from .mute import MAX_MINUTES, MIN_MINUTES, InvalidMinutes, MuteController
@@ -282,6 +282,10 @@ class SpeakRequest(SynthesisRequest):
 
 
 class SynthesizeRequest(SynthesisRequest):
+    sref_seed: SrefSeed | None = Field(
+        default=None,
+        description="声質ガチャの番号（v5 PDD）。読み方の乱数 sampler.rng_seed とは独立。同じ番号を POST /profiles/sref に渡して保存できる",
+    )
     sampler: SamplerOverrides | None = Field(
         default=None, description="項目ごとにスタイルと config.toml より優先する"
     )
@@ -303,6 +307,10 @@ class SynthesizeRequest(SynthesisRequest):
 
     @model_validator(mode="after")
     def _check_mix(self):
+        if self.sref_seed is not None and (
+            self.design or self.voice is not None or self.mix is not None
+        ):
+            raise ValueError("sref_seed cannot be combined with design, voice or mix")
         # 重みは足して1に直して混ぜるので、和が 0 以下では声にならない
         if self.mix is not None and sum(part.weight for part in self.mix) <= 0:
             raise ValueError("mix weights must sum to a positive value")
@@ -562,6 +570,7 @@ def create_app(engine: Engine) -> FastAPI:
                 f"{_VOICE_NOT_FOUND}（`mix` の `voice` も）、`audio_not_found`（`mix` の wav が無い）"
             ),
             400: _error("`invalid_profile`（`mix` にランダムの声）"),
+            409: _error("`sref_unsupported`（声質ガチャに対応していない合成モデル）"),
         },
     )
     async def synthesize(
@@ -577,6 +586,9 @@ def create_app(engine: Engine) -> FastAPI:
                 else None
             ),
             design=request.design,
+            sref_tokens=await engine.sref_tokens(request.sref_seed, request.wait_download)
+            if request.sref_seed is not None
+            else None,
             profile_id=request.voice,
             wait_download=request.wait_download,
             mix=(
@@ -763,6 +775,7 @@ def create_app(engine: Engine) -> FastAPI:
             engine.save_audio,
             engine.fold_material,
             engine.mix_tokens,
+            engine.sref_tokens,
             lambda: engine.tts_model,
             lambda: engine.can_unmuffle,
         )

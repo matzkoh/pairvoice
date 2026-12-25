@@ -13,6 +13,7 @@ export type SpeakBody = {
   caption?: string
   sampler?: SamplerOverrides
   design?: boolean
+  sref_seed?: number
   voice?: string
   // もとの声を重みで混ぜた声。2択で絞り込むときは試聴で作った wav、混ぜるときは声（プロファイル）
   mix?: MixSource[]

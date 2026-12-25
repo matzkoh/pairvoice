@@ -670,7 +670,7 @@ def test_speak_with_mix_refuses_when_model_cannot_take_injection(
     # 差し込む口が無いモデルで黙ってふつうの声を鳴らすと、2択の A と B が同じ声になる
     model = FakeModel(FakeResult(np.zeros(480, dtype=np.float32)))
     backend = make_backend(no_ref_config, model, tmp_path, monkeypatch)
-    monkeypatch.setattr(backend, "_mixed_speaker_state", lambda mix, unmuffle=0.0: "state")
+    monkeypatch.setattr(backend, "_mixed_speaker_state", lambda mix, unmuffle=0.0: ("state", False))
 
     with pytest.raises(RuntimeError):
         backend.speak("テスト", mix=[(tmp_path / "a.wav", 1.0)])
@@ -1015,7 +1015,8 @@ def test_mix_tokens_returns_the_mixed_state_as_saved_tokens(no_ref_config, tmp_p
     states = iter([mx.zeros((1, 3, 2)), mx.full((1, 3, 2), 4.0)])
     monkeypatch.setattr(backend, "_reference_state", lambda path: next(states))
 
-    tokens = backend.mix_tokens([(MixVoice("a"), 0.5), (MixVoice("b"), 0.5)])
+    tokens, with_summary = backend.mix_tokens([(MixVoice("a"), 0.5), (MixVoice("b"), 0.5)])
+    assert not with_summary
 
     # 畳み込んだ声の speaker.npy と同じ (T, 768) の形
     np.testing.assert_allclose(tokens, np.full((3, 2), 2.0))
@@ -1031,7 +1032,7 @@ def test_unmuffle_adds_the_muffle_direction_to_every_frame(no_ref_config, tmp_pa
     np.save(direction, np.array([1.0, -2.0], np.float32))
     monkeypatch.setattr("pairvoice.tts.muffle_direction_path", lambda model: direction)
 
-    tokens = backend.mix_tokens([(MixVoice("a"), 1.0)], unmuffle=1.5)
+    tokens, _ = backend.mix_tokens([(MixVoice("a"), 1.0)], unmuffle=1.5)
 
     assert backend.can_unmuffle
     expected = 1.5 * np.array([1.0, -2.0])
@@ -1050,7 +1051,8 @@ def test_unmuffle_refuses_model_without_direction(no_ref_config, tmp_path, monke
     with pytest.raises(UnmuffleUnsupported):
         backend.mix_tokens([(MixVoice("a"), 1.0)], unmuffle=1.0)
     # 足さないなら向きは要らない
-    np.testing.assert_allclose(backend.mix_tokens([(MixVoice("a"), 1.0)]), np.zeros((3, 2)))
+    tokens, _ = backend.mix_tokens([(MixVoice("a"), 1.0)])
+    np.testing.assert_allclose(tokens, np.zeros((3, 2)))
 
 
 def test_mix_refuses_random_and_missing_voices(no_ref_config, tmp_path, monkeypatch):

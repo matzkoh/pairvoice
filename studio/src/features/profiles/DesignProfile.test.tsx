@@ -17,13 +17,14 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-function renderDesign() {
+function renderDesign(sref = false) {
   const onPlay = vi.fn()
   const onStatus = vi.fn()
   const onCreated = vi.fn()
   render(
     <QueryClientProvider client={new QueryClient()}>
       <DesignProfile
+        sref={sref}
         initialCaption="やわらかい声。"
         anchorText="pairvoice が申告した文です。"
         pairvoiceDown={false}
@@ -35,6 +36,64 @@ function renderDesign() {
   )
   return { onPlay, onStatus, onCreated }
 }
+
+async function draw() {
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: '声を引く' }))
+  })
+}
+
+it('声質ガチャは声の seed だけを変え、選んだ番号で保存する', async () => {
+  vi.mocked(apiSend).mockImplementation(async (path: string) =>
+    path === '/synthesize'
+      ? { relative_path: 'generations/voice.wav', duration: 3 }
+      : { id: 'p-sref', name: 'ガチャの声' },
+  )
+  const { onCreated } = renderDesign(true)
+  await draw()
+  const draws = vi.mocked(apiSend).mock.calls.map(([, , body]) => {
+    if (!body || typeof body !== 'object' || !('sref_seed' in body))
+      throw new Error('声のシードがない')
+    return body
+  })
+  expect(draws).toHaveLength(3)
+  for (const body of draws) {
+    expect(Number.isInteger(body.sref_seed)).toBe(true)
+    expect(body.sref_seed).toBeGreaterThanOrEqual(0)
+    expect(body.sref_seed).toBeLessThanOrEqual(999999999)
+    expect(body).not.toHaveProperty('sampler.rng_seed')
+    expect(body).toMatchObject({ caption: '' })
+  }
+  const seed = screen.getByRole<HTMLInputElement>('textbox', { name: '声のシード' })
+  fireEvent.click(screen.getAllByRole('button', { name: 'この番号を使う' })[1]!)
+  expect(seed.value).toBe(String(draws[1]!.sref_seed))
+  fireEvent.click(screen.getByRole('button', { name: 'ランダムに戻す' }))
+  expect(seed.value).toBe('')
+  fireEvent.change(seed, { target: { value: '1000000000' } })
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: '声を引く' }).disabled).toBe(true)
+  fireEvent.change(seed, { target: { value: '0' } })
+  fireEvent.change(screen.getByLabelText('候補に読ませる文'), { target: { value: '違う文。' } })
+  await draw()
+  expect(apiSend).toHaveBeenCalledTimes(4)
+  expect(apiSend).toHaveBeenLastCalledWith(
+    '/synthesize',
+    'POST',
+    expect.objectContaining({
+      sref_seed: 0,
+      text: '違う文。',
+    }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: '候補 #2 を保存' }))
+  fireEvent.change(screen.getByLabelText('候補 #2 の名前'), { target: { value: 'ガチャの声' } })
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'この声で作る' }))
+  })
+  expect(apiSend).toHaveBeenLastCalledWith('/profiles/sref', 'POST', {
+    name: 'ガチャの声',
+    sref_seed: draws[1]!.sref_seed,
+  })
+  expect(onCreated).toHaveBeenCalledWith('p-sref')
+})
 
 it('候補は参照音声を使わない design で作り、選んだ候補の音声からプロファイルを作る', async () => {
   vi.mocked(apiSend).mockImplementation(async (path: string) =>

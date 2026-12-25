@@ -51,8 +51,18 @@ _ID_PATTERN = re.compile(r"p-[0-9A-Za-z-]+")
 # random = ほかの声から毎回1つを選ぶ、mix = ほかの声の話者の表現を重みで混ぜた
 RANDOM_SOURCE = "random"
 MIX_SOURCE = "mix"
+SREF_SOURCE = "sref"
 CURATE_SOURCE = "curate"
-SOURCES = ("design", "upload", CURATE_SOURCE, "auto", "import", RANDOM_SOURCE, MIX_SOURCE)
+SOURCES = (
+    "design",
+    "upload",
+    CURATE_SOURCE,
+    "auto",
+    "import",
+    RANDOM_SOURCE,
+    MIX_SOURCE,
+    SREF_SOURCE,
+)
 # 1つだけでは選ぶ意味が無い
 MIN_MEMBERS = 2
 # ランダムの声の選び方。random = 毎回ばらばらに選ぶ、shuffle = 混ぜた順に一巡ずつ選ぶ
@@ -80,10 +90,11 @@ class MixVoice:
 
 @dataclass(frozen=True)
 class SpeakerTokens:
-    """素材を畳み込んだ声の話者の表現。write が .npy を書き、model はそれを作った合成モデルの名前。"""
+    """話者の表現。write が .npy を書き、model はそれを作った合成モデルの名前。"""
 
     write: Callable[[Path], object]
     model: str
+    with_summary: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,13 +111,16 @@ class Profile:
     # ランダムの声が選ぶ声の ID と、選び方（ORDERS）
     members: tuple[str, ...] = ()
     order: str = "random"
-    # 素材を畳み込んだ声だけが持つ、話者の表現と、それを作った合成モデルの名前。表現は
-    # そのモデルの空間のものなので、モデルが違えば使わず参照音声で読む
+    # 話者の表現はそのモデルの空間のものなので、モデルが違えば参照音声で読む。
     speaker: Path | None = None
     speaker_model: str = ""
+    # Sref と、それを混ぜた声は先頭の要約トークンも含む。
+    speaker_with_summary: bool = False
     # 混ぜた声の作り方（もとの声の ID と重み）。表現は speaker に写して持つので、もとの声を
     # 消しても読める。作り直すときの控え
     mix: tuple[tuple[str, float], ...] = ()
+    # 声質ガチャの番号。声自体は speaker に残すので、読み上げでは引き直さない。
+    sref_seed: int | None = None
 
     def tokens_for(self, model: str) -> Path | None:
         """model で読むときに差し込む話者の表現。別のモデルで作った表現は使わない（空間が違う）。"""
@@ -123,6 +137,7 @@ class Profile:
             "name": self.name,
             "caption": self.caption,
             "source": self.source,
+            "sref_seed": self.sref_seed,
             "created_at": self.created_at,
             "tone": self.tone,
             "members": list(self.members),
@@ -205,6 +220,7 @@ class ProfileStore:
             return None
         members = meta.get("members") if is_random else None
         order = meta.get("order")
+        seed = meta.get("sref_seed") if source == SREF_SOURCE else None
         speaker = directory / SPEAKER_FILENAME
         return Profile(
             id=profile_id,
@@ -218,7 +234,9 @@ class ProfileStore:
             order=order if order in ORDERS else "random",
             speaker=speaker if speaker.is_file() else None,
             speaker_model=str(meta.get("speaker_model", "")),
+            speaker_with_summary=meta.get("speaker_with_summary") is True,
             mix=_read_mix(meta.get("mix")),
+            sref_seed=seed if type(seed) is int else None,
         )
 
     def require(self, profile_id: str) -> Profile:
@@ -340,6 +358,7 @@ class ProfileStore:
         write_reference: Callable[[Path], object],
         speaker: SpeakerTokens | None = None,
         mix: Sequence[tuple[str, float]] = (),
+        sref_seed: int | None = None,
     ) -> Profile:
         """プロファイルを作る。参照音声は write_reference が書く。speaker は畳み込んだ・混ぜた声の
         表現で、mix は混ぜた声の作り方。
@@ -365,6 +384,10 @@ class ProfileStore:
         }
         if speaker is not None:
             meta["speaker_model"] = speaker.model
+            if speaker.with_summary:
+                meta["speaker_with_summary"] = True
+        if sref_seed is not None:
+            meta["sref_seed"] = sref_seed
         if mix:
             meta["mix"] = [{"id": voice, "weight": weight} for voice, weight in mix]
         _write_meta(directory, meta)
@@ -380,7 +403,9 @@ class ProfileStore:
             created_at=meta["created_at"],
             speaker=None if speaker is None else directory / SPEAKER_FILENAME,
             speaker_model="" if speaker is None else speaker.model,
+            speaker_with_summary=speaker is not None and speaker.with_summary,
             mix=tuple(mix),
+            sref_seed=sref_seed,
         )
 
     def create_random(self, *, name: str, members: list[str], order: str = "random") -> Profile:

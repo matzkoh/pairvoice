@@ -18,6 +18,7 @@ const GROUPS = [
     holding: 'speaker',
     methods: [
       { value: 'design', label: 'caption から声を作る', needs: '声の描写を文で書き、候補から選ぶ' },
+      { value: 'sref', label: '声質ガチャ', needs: 'ランダムに新しい声を作って聴き比べる' },
       { value: 'pick', label: '2択で絞り込む', needs: '2つの声を聴き比べて、好みへ寄せていく' },
       { value: 'mix', label: '2つの声を混ぜる', needs: '手持ちの声2つの、間の声を選ぶ' },
       { value: 'curate', label: '素材から作る', needs: '長い音声か動画がある' },
@@ -35,13 +36,22 @@ const GROUPS = [
   },
 ] as const
 
-type Props = ComponentProps<typeof DesignProfile> & {
+type Props = Omit<ComponentProps<typeof DesignProfile>, 'sref'> & {
   voices: readonly ProfileItem[]
+  srefAvailable: boolean
   foldJob: string | undefined
   onFoldJob: (job: string | undefined) => void
 }
 
-export function NewProfile({ voices, onStatus, onCreated, foldJob, onFoldJob, ...design }: Props) {
+export function NewProfile({
+  voices,
+  srefAvailable,
+  onStatus,
+  onCreated,
+  foldJob,
+  onFoldJob,
+  ...design
+}: Props) {
   return (
     <section aria-labelledby="new-profile-heading">
       <h2 id="new-profile-heading" className="text-xl leading-tight font-semibold tracking-tight">
@@ -83,6 +93,15 @@ export function NewProfile({ voices, onStatus, onCreated, foldJob, onFoldJob, ..
         </TabsList>
         <TabsContent value="design" keepMounted>
           <DesignProfile {...design} onStatus={onStatus} onCreated={onCreated} />
+        </TabsContent>
+        <TabsContent value="sref" keepMounted>
+          {srefAvailable || design.pairvoiceDown ? (
+            <DesignProfile {...design} sref onStatus={onStatus} onCreated={onCreated} />
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              声質ガチャには Irodori-TTS v5 PDD（4ステップ版か2ステップ版）が必要です。
+            </p>
+          )}
         </TabsContent>
         <TabsContent value="pick" keepMounted>
           <PickProfile

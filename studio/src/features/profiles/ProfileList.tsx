@@ -16,6 +16,7 @@ import { ORDER_LABELS } from './MemberPicker'
 
 export const SOURCE_LABELS: Record<ProfileSource, string> = {
   design: '作った声',
+  sref: '声質ガチャ',
   upload: '取り込み',
   curate: '素材から',
   auto: '自動で作成',
@@ -28,6 +29,7 @@ export const SOURCE_LABELS: Record<ProfileSource, string> = {
 const SOURCE_ORDER: readonly ProfileSource[] = [
   'random',
   'design',
+  'sref',
   'mix',
   'curate',
   'upload',

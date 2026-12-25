@@ -85,7 +85,15 @@ export type HistoryResponse = { items: HistoryItem[] }
 // upload = 手持ちの wav を取り込んだ、curate = 雑多な音声ファイルから作った、
 // auto / import = pairvoice が初回に作った
 // random は参照音声を持たず、読み上げのたびに members から1つを選ぶ。mix はほかの声を混ぜた
-export type ProfileSource = 'design' | 'upload' | 'curate' | 'auto' | 'import' | 'random' | 'mix'
+export type ProfileSource =
+  | 'design'
+  | 'upload'
+  | 'curate'
+  | 'auto'
+  | 'import'
+  | 'random'
+  | 'mix'
+  | 'sref'
 // random の声の選び方。shuffle は混ぜた順に、全員を一巡するまで同じ声を選ばない
 export type ProfileOrder = 'random' | 'shuffle'
 export type ProfileItem = {
@@ -93,6 +101,7 @@ export type ProfileItem = {
   name: string
   caption: string
   source: ProfileSource
+  sref_seed?: number | null
   created_at: string
   // 要約の口調（口調の指示と入出力の例）。空なら既定の口調で読む
   tone: string

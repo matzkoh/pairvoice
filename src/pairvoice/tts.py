@@ -147,6 +147,7 @@ class _Voice:
     speaker: mx.array | None = None
     # 声のプロファイル。プロファイルの声でなければ None
     profile_id: str | None = None
+    with_summary: bool = False
 
 
 def _scrubbed(samples: np.ndarray) -> np.ndarray:
@@ -464,11 +465,11 @@ class MlxAudioBackend:
 
     def mix_tokens(
         self, mix: Sequence[tuple[Path | MixVoice, float]], unmuffle: float = 0.0
-    ) -> np.ndarray:
-        """混ぜた話者の表現 (T, 768)。畳み込んだ声と同じ形で、プロファイルに保存できる。"""
+    ) -> tuple[np.ndarray, bool]:
+        """混ぜた話者の表現 (T, 768) と、先頭の要約トークンを含むか。"""
         self._require_loaded()
-        state = self._mixed_speaker_state(self._mix_parts(mix), unmuffle)
-        return np.asarray(state[0], dtype=np.float32)
+        state, with_summary = self._mixed_speaker_state(self._mix_parts(mix), unmuffle)
+        return np.asarray(state[0], dtype=np.float32), with_summary
 
     @property
     def can_unmuffle(self) -> bool:
@@ -518,14 +519,32 @@ class MlxAudioBackend:
             raise ProfileRejected(f"{part.name} は混ぜられません")
         return state
 
+    def _has_summary(self, source: Path | Profile | None) -> bool:
+        return (
+            isinstance(source, Profile)
+            and source.speaker_with_summary
+            and source.tokens_for(str(self.model)) is not None
+        )
+
     def _mixed_speaker_state(
         self, mix: Sequence[tuple[Path | Profile, float]], unmuffle: float = 0.0
-    ) -> mx.array:
+    ) -> tuple[mx.array, bool]:
         # 声は読み上げと同じ表現で混ぜる（両端が読み上げの声と一致する）。
         # 表現は時間方向の列で長さがもとの声ごとに違うので、短い方にそろえてから重みで足す。
         # 重みは足して1に直す（倍率を変えると声ではなく話者の効き具合が変わる）。負の重みは
         # 外挿で、その声から遠ざかる向きへ伸ばす（studio の2択が片側に使う）
         states = [self._part_state(part) for part, _ in mix]
+        # Sref を含むときだけ、ほかの声にも先頭の要約を足して位置をそろえる。
+        # 通常の混合ではこれまでどおり、混ぜた後に平均を求める。
+        summaries = [self._has_summary(part) for part, _ in mix]
+        with_summary = any(summaries)
+        if with_summary:
+            states = [
+                state
+                if included
+                else mx.concatenate([mx.mean(state, axis=1, keepdims=True), state], axis=1)
+                for state, included in zip(states, summaries, strict=True)
+            ]
         length = min(int(s.shape[1]) for s in states)
         total = sum(weight for _, weight in mix)
         if length == 0 or total <= 0:
@@ -539,7 +558,7 @@ class MlxAudioBackend:
             if direction is None:
                 raise UnmuffleUnsupported(str(self.model))
             mixed = mixed + unmuffle * mx.array(direction)[None, None]
-        return mixed
+        return mixed, with_summary
 
     def speak(
         self,
@@ -551,6 +570,7 @@ class MlxAudioBackend:
         mix: Sequence[tuple[Path | MixVoice, float]] | None = None,
         style: str | None = None,
         unmuffle: float = 0.0,
+        sref_tokens: np.ndarray | None = None,
     ) -> SpeechResult:
         """合成する。design=True はプロファイルを使わず caption だけで声を作る（候補づくり用）。
 
@@ -561,7 +581,7 @@ class MlxAudioBackend:
         （2択で絞り込む・混ぜる）。profile_id は使わない。unmuffle は mix に足すこもりの向きの量。
         text は読み辞書で読みに開いてから読む。
         """
-        voice = self._voice(caption, sampler, design, profile_id, mix, style, unmuffle)
+        voice = self._voice(caption, sampler, design, profile_id, mix, style, unmuffle, sref_tokens)
         return self._save(*self._generate(self._read(text), voice))
 
     def speak_streaming(
@@ -634,6 +654,7 @@ class MlxAudioBackend:
         mix: Sequence[tuple[Path | MixVoice, float]] | None = None,
         style: str | None = None,
         unmuffle: float = 0.0,
+        sref_tokens: np.ndarray | None = None,
     ) -> _Voice:
         self._require_loaded()
         # 合成の前に引く。名前の打ち間違いで、生成を済ませてから断ることのないように
@@ -642,15 +663,26 @@ class MlxAudioBackend:
             caption = caption if caption is not None else chosen.caption
             sampler = {**chosen.sampler, **(sampler or {})}
 
+        if sref_tokens is not None:
+            return _Voice(
+                None,
+                (caption or "").strip(),
+                self.resolve_sampler(sampler),
+                mx.array(sref_tokens[None]),
+                with_summary=True,
+            )
+
         if mix:
             # 参照音声は合成を参照つきの経路に入れるためだけに渡す。表現は差し込んだ方が使われる
             parts = self._mix_parts(mix)
             first = parts[0][0]
+            state, with_summary = self._mixed_speaker_state(parts, unmuffle)
             return _Voice(
                 first if isinstance(first, Path) else first.reference,
                 (caption or "").strip(),
                 self.resolve_sampler(sampler),
-                self._mixed_speaker_state(parts, unmuffle),
+                state,
+                with_summary=with_summary,
             )
 
         # 参照音声と caption は同じ1回の読みから取る。間で studio が切り替えても混ざらない
@@ -662,7 +694,12 @@ class MlxAudioBackend:
             speaker = self._profile_state(profile)
         profile_id = profile.id if profile is not None else None
         return _Voice(
-            ref_audio, resolved_caption, self.resolve_sampler(sampler), speaker, profile_id
+            ref_audio,
+            resolved_caption,
+            self.resolve_sampler(sampler),
+            speaker,
+            profile_id,
+            with_summary=self._has_summary(profile),
         )
 
     def save(self, samples: np.ndarray, sample_rate: int) -> SpeechResult:
@@ -745,7 +782,7 @@ class MlxAudioBackend:
         model = self._require_loaded()
         speaking = nullcontext()
         if self._pdd_steps is not None:
-            conditions = {"speaker": voice.speaker}
+            conditions = {"speaker": voice.speaker, "with_summary": voice.with_summary}
             # 秒数を指定すると最後のフレームの途中で切る。解いた波形をそのまま流せない。
             if "seconds" in voice.sampler:
                 sink = None

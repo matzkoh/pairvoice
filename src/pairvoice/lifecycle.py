@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 
-from . import curate, fold, generations, launchd, spatial
+from . import curate, fold, generations, launchd, spatial, sref
 from .config import PDD_STEPS, Config, config_is_stale, load_config
 from .curate import Analysis, Outcome
 from .player import Player
@@ -393,6 +393,14 @@ class Engine:
             load_timeout_seconds=config.tts.load_timeout_seconds,
             clock=clock,
         )
+        # 声を引くときだけ使う。事前ロードや保存済みの声の読み上げでは取得しない。
+        self._sref_backend = sref.Backend()
+        self._sref = ManagedModel(
+            backend=self._sref_backend,
+            idle_unload_seconds=config.tts.idle_unload_seconds,
+            load_timeout_seconds=config.tts.load_timeout_seconds,
+            clock=clock,
+        )
         self._stt = ManagedModel(
             backend=stt_backend,
             idle_unload_seconds=config.stt.idle_unload_seconds,
@@ -490,6 +498,7 @@ class Engine:
         style: str | None = None,
         unmuffle: float = 0.0,
         *,
+        sref_tokens: np.ndarray | None = None,
         check_mute: bool = False,
     ):
         """wav を作るだけ。鳴らさないのでミュートは見ない（speak が check_mute で頼むときを除く）。
@@ -510,6 +519,7 @@ class Engine:
                 resolved_mix,
                 style,
                 unmuffle,
+                sref_tokens,
             )
             self._tts.touch()
             return result
@@ -578,6 +588,7 @@ class Engine:
         for model, section in (
             (self._llm, new.llm),
             (self._tts, new.tts),
+            (self._sref, new.tts),
             (self._stt, new.stt),
             (self._curate, new.curate),
         ):
@@ -666,16 +677,27 @@ class Engine:
         )
         return result
 
-    async def _measure(self, model: ManagedModel, fn: Callable, *args):
+    async def _measure(self, model: ManagedModel, fn: Callable, *args, wait_download: bool = True):
         """音を出さずにモデルで測る仕事を1つ列に並べる。音は出さないのでミュートは効かせない。"""
 
         async def work():
-            await model.ensure_loaded()
+            await model.ensure_loaded(wait_download=wait_download)
             result = await on_mlx_thread(fn, *args)
             model.touch()
             return result
 
-        return await self._run(work, check_mute=False, droppable=False, download=model)
+        return await self._run(
+            work, check_mute=False, droppable=False, download=model if wait_download else None
+        )
+
+    async def sref_tokens(self, seed: int, wait_download: bool = True) -> np.ndarray:
+        if self.tts_model not in PDD_STEPS:
+            raise sref.Unsupported(
+                "声質ガチャには Irodori-TTS v5 PDD（4ステップ版か2ステップ版）が必要です"
+            )
+        return await self._measure(
+            self._sref, self._sref_backend.generate, seed, wait_download=wait_download
+        )
 
     async def speaker_vector(self, audio: str) -> list[float]:
         """データの置き場所の wav の話者ベクトル。2択でもとの声どうしの位置を測る。"""
@@ -697,12 +719,12 @@ class Engine:
 
     async def mix_tokens(
         self, mix: list[tuple[str | MixVoice, float]], unmuffle: float = 0.0
-    ) -> tuple[np.ndarray, str]:
-        """混ぜた話者の表現と、それを作った合成モデルの名前。混ぜた声をプロファイルにするのに使う。"""
-        tokens = await self._measure(
+    ) -> tuple[np.ndarray, str, bool]:
+        """プロファイルに保存する話者の表現、合成モデルの名前、先頭の要約の有無。"""
+        tokens, with_summary = await self._measure(
             self._tts, self._tts_backend.mix_tokens, self._resolve_mix(mix), unmuffle
         )
-        return tokens, self.tts_model
+        return tokens, self.tts_model, with_summary
 
     @property
     def can_unmuffle(self) -> bool:
@@ -860,7 +882,7 @@ class Engine:
         return snapshot
 
     async def maintain(self) -> None:
-        for model in (self._llm, self._tts, self._stt, self._curate):
+        for model in (self._llm, self._tts, self._sref, self._stt, self._curate):
             await self._runner.run(model.unload_if_idle, droppable=False)
         # 合成音声の掃除は MLX を使わないので Runner を通さない。1日1回で足りる
         if self._last_prune is None or self._clock() - self._last_prune >= PRUNE_INTERVAL_SECONDS:

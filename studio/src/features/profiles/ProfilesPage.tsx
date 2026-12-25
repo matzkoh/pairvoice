@@ -75,6 +75,7 @@ export function ProfilesPage() {
         {selected === null ? (
           <NewProfile
             voices={profiles.items}
+            srefAvailable={steps !== undefined}
             // v5 のプロファイルの caption は話し方の指示なので、声の描写に流用しない。
             initialCaption={steps === undefined ? (activeItem?.caption ?? '') : ''}
             anchorText={health?.tts.anchor_text ?? ''}

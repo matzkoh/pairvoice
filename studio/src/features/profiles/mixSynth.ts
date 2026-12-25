@@ -44,6 +44,10 @@ export function createFromTake(name: string, take: string, seed: number) {
   })
 }
 
+export function createFromSref(name: string, seed: number) {
+  return apiSend<ProfileItem>('/profiles/sref', 'POST', { name, sref_seed: seed })
+}
+
 // 混ぜた話者の表現をそのまま声として残す（合成した音声から作り直すと、聞いた声からずれる）。
 // 参照音声はサーバーが同じ声で決まった文を読ませて作る
 export function createFromMix(name: string, mix: readonly MixSource[], seed: number) {

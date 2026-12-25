@@ -96,7 +96,7 @@ class FakeTTS(FakeBackend):
 
     def mix_tokens(self, mix, unmuffle=0.0):
         self.calls.append({"mix_tokens": mix, **({"unmuffle": unmuffle} if unmuffle else {})})
-        return np.full((3, 2), 0.5, np.float32)
+        return np.full((3, 2), 0.5, np.float32), False
 
     def speaker_tokens(self, samples):
         """1秒に6トークン、大きさと何本目かの2次元。"""
@@ -118,6 +118,7 @@ class FakeTTS(FakeBackend):
         mix=None,
         style=None,
         unmuffle=0.0,
+        sref_tokens=None,
     ):
         from pathlib import Path
 
@@ -701,9 +702,12 @@ class ThreadRecordingTTS(FakeTTS):
         mix=None,
         style=None,
         unmuffle=0.0,
+        sref_tokens=None,
     ):
         self.threads["tts.speak"] = threading.get_ident()
-        return super().speak(text, caption, sampler, design, profile_id, mix)
+        return super().speak(
+            text, caption, sampler, design, profile_id, mix, style, unmuffle, sref_tokens
+        )
 
 
 async def test_mlx_work_runs_on_one_dedicated_thread():

@@ -90,6 +90,22 @@ def test_cached_timesteps_do_not_keep_the_model_alive():
     assert ref() is None
 
 
+def test_sref_supplies_its_own_summary_token_even_when_switching_voices():
+    model = tiny_pdd()
+    ids = mx.array([[1, 2]])
+    speaker = mx.random.normal((1, 32, 32))
+    for ready in (False, True, True, False):
+        cond, _ = model._conditions(
+            ids, mx.ones_like(ids, dtype=mx.bool_), "", speaker, with_summary=ready
+        )
+        # 録音の先頭には平均が要る。Sref は学習した先頭を含めて32トークン。
+        expected = (
+            speaker if ready else mx.concatenate([speaker.mean(1, keepdims=True), speaker], axis=1)
+        )
+        assert cond.speaker_mask.shape == expected.shape[:2]
+        np.testing.assert_allclose(cond.speaker, expected, atol=0.002)
+
+
 def test_cached_conditions_and_timesteps_match_fresh_ones():
     # 本文・話者・話し方を別々に替えて、全段の結果を比べる。
     model = tiny_pdd()

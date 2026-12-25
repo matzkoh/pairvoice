@@ -164,6 +164,12 @@ export function ProfileCard({
           <dd>
             <HoldingNote item={item} />
           </dd>
+          {item.sref_seed != null && (
+            <>
+              <dt className="text-xs text-muted-foreground">声のシード</dt>
+              <dd className="font-mono text-sm">{item.sref_seed}</dd>
+            </>
+          )}
           {item.muffled && (
             <>
               <dt className="self-start text-xs leading-5 text-muted-foreground">音質</dt>

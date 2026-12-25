@@ -27,9 +27,12 @@ function UnreviewedBadge() {
 // （プロファイル）が、端末の隣に置いた半分幅の窓に収まらない
 export function AppHeader() {
   return (
-    <header className="flex h-12 flex-none items-center gap-2 border-b bg-card px-4 text-sm">
-      <span className="font-semibold tracking-tight">pairvoice</span>
-      <nav aria-label="メイン" className="flex flex-none items-center self-stretch">
+    <header className="flex h-12 flex-none items-center gap-2 border-b bg-card px-4 text-sm max-sm:h-auto max-sm:flex-wrap max-sm:gap-1 max-sm:pb-1">
+      <span className="font-semibold tracking-tight max-sm:hidden">pairvoice</span>
+      <nav
+        aria-label="メイン"
+        className="flex flex-none items-center self-stretch max-sm:h-10 max-sm:w-full max-sm:overflow-x-auto max-sm:text-xs"
+      >
         {NAV_GROUPS.map((group) => (
           <div
             key={group.label}
@@ -47,7 +50,7 @@ export function AppHeader() {
               <Link
                 key={item.to}
                 to={item.to}
-                className="relative flex items-center gap-1.5 self-stretch px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground"
+                className="relative flex items-center gap-1.5 self-stretch px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground max-sm:px-1"
                 activeProps={{
                   className:
                     'font-medium text-foreground after:absolute after:inset-x-2.5 after:bottom-0 after:h-0.5 after:bg-foreground',
@@ -61,7 +64,7 @@ export function AppHeader() {
         ))}
       </nav>
       {/* 左に寄せる。中央に置くと、右の状態の文字の長さが変わるたびにコントローラーが動く */}
-      <div id={PLAYER_SLOT_ID} className="flex min-w-0 flex-1 pl-3" />
+      <div id={PLAYER_SLOT_ID} className="flex min-w-0 flex-1 pl-3 max-sm:pl-0" />
       {/* 幅が足りないときは、移動の項目ではなく状態の文字のほうを詰める */}
       <div className="flex min-w-0 flex-none items-center justify-end gap-1 max-lg:shrink">
         <Suspense fallback={null}>

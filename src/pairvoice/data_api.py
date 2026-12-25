@@ -10,7 +10,7 @@ import asyncio
 import dataclasses
 import shutil
 import tempfile
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Literal, Protocol
 
@@ -36,6 +36,7 @@ from .curate import Analysis, InvalidAudio, InvalidSelection, Outcome
 from .curate_jobs import CurateJobs
 from .profiles import (
     MIX_SOURCE,
+    SREF_SOURCE,
     MixVoice,
     Profile,
     ProfileNotFound,
@@ -99,7 +100,7 @@ MASTER_STEPS = 80
 MASTER_CFG_MIN_T = 0.5
 # 参照音声を合成して作る声（最初の読み上げで caption から作る既定の声 auto も）。参照音声の
 # こもりが、そのまま読み上げのこもりを表す
-SYNTHESIZED_SOURCES = ("design", "auto", MIX_SOURCE)
+SYNTHESIZED_SOURCES = ("design", "auto", MIX_SOURCE, SREF_SOURCE)
 # 伸ばすときにテイクの声で読ませる文。Irodori-TTS は同じ話者の短い発話を合わせて 30 秒ほどの
 # 参照音声を勧めるので、テイクにこの3つ（各 6〜7 秒）を足してつなぐ
 # - 読み上げるのはエージェントの作業の要約なので、落ち着いた説明調を軸にし、問いかけと
@@ -157,15 +158,16 @@ class Synthesize(Protocol):
         *,
         mix: list[tuple[str | MixVoice, float]] | None = None,
         unmuffle: float = 0.0,
+        sref_tokens: np.ndarray | None = None,
     ) -> SpeechResult: ...
 
 
 class MixTokens(Protocol):
-    """Engine.mix_tokens。混ぜた話者の表現と、それを作った合成モデルの名前。"""
+    """Engine.mix_tokens。混ぜた話者の表現、合成モデルの名前、先頭の要約の有無。"""
 
     async def __call__(
         self, mix: list[tuple[str | MixVoice, float]], unmuffle: float = 0.0
-    ) -> tuple[np.ndarray, str]: ...
+    ) -> tuple[np.ndarray, str, bool]: ...
 
 
 _VERSION_ERRORS: dict[int | str, dict] = {
@@ -227,6 +229,7 @@ _DESIGN_EXAMPLES: dict[str, Example] = {
 # 声の名前と caption は前後の空白を落として保存する。名前は空にさせない
 NonBlank = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 ProfileName = NonBlank
+SrefSeed = Annotated[int, Field(strict=True, ge=0, le=999_999_999)]
 Caption = Annotated[str, StringConstraints(strip_whitespace=True)]
 DataAudioPath = Annotated[str, Field(description="データの置き場所からの相対パス（wav）")]
 
@@ -346,10 +349,15 @@ class ProfileItem(BaseModel):
     id: str = Field(description="ID。`voice` に渡せる")
     name: str = Field(description="名前。`voice` に渡せる")
     caption: str = Field(description="話し方の指示。合成のたびに読む")
-    source: Literal["design", "upload", "curate", "auto", "import", "random", "mix"] = Field(
-        description="作り方。`curate` は雑多な音声ファイルから選り分けた。"
-        "`random` は参照音声を持たず、要約・合成のたびに `members` から1つを選んで読む。"
-        "`mix` はほかの声や合成した音声を混ぜた（`POST /profiles/mix`）"
+    source: Literal["design", "upload", "curate", "auto", "import", "random", "mix", "sref"] = (
+        Field(
+            description="作り方。`curate` は雑多な音声ファイルから選り分けた。"
+            "`random` は参照音声を持たず、要約・合成のたびに `members` から1つを選んで読む。"
+            "`mix` はほかの声や合成した音声を混ぜた。`sref` は声質ガチャで作った声"
+        )
+    )
+    sref_seed: int | None = Field(
+        default=None, description="声質ガチャで引いた声の番号。ほかの声は null"
     )
     created_at: str = Field(description="作った日時（ISO 8601）")
     tone: str = Field(description="要約の口調。空なら既定の口調（`GET /tone`）で読む")
@@ -374,7 +382,7 @@ class ProfileItem(BaseModel):
     muffled: bool | None = Field(
         default=None,
         description="参照音声が 12kHz より上の欠けた、こもった音か。合成した参照音声を持つ声"
-        "（`design`・`auto`・`mix`）だけ測り、ほかは null（録音の帯域は合成した声のこもりに移らない）。"
+        "（`design`・`auto`・`mix`・`sref`）だけ測り、ほかは null（録音の帯域は合成した声のこもりに移らない）。"
         "その声1つを重み1で `POST /profiles/mix` に渡し、`unmuffle` を付けると直した声を作れる",
     )
 
@@ -634,6 +642,12 @@ class DesignProfileBody(BaseModel):
     )
 
 
+class SrefProfileBody(BaseModel):
+    name: ProfileName = Field(description="声の名前")
+    sref_seed: SrefSeed = Field(description="試聴した声の番号。0 も指定できる")
+    caption: Caption = Field(default="", description="話し方の指示")
+
+
 class MixPart(BaseModel):
     audio: DataAudioPath | None = Field(
         default=None, description="混ぜる音声（データの置き場所からの相対パスの wav）"
@@ -731,6 +745,7 @@ def data_router(
     save_audio: SaveAudio,
     fold_material: FoldMaterial,
     mix_tokens: MixTokens,
+    sref_tokens: Callable[[int], Awaitable[np.ndarray]],
     tts_model: Callable[[], str],
     can_unmuffle: Callable[[], bool] = lambda: False,
 ) -> APIRouter:
@@ -919,9 +934,9 @@ def data_router(
         """混ぜた声で REFERENCE_TEXTS を読ませ、その声の話者の表現も返す。表現は声として
         保存する（読ませた音をつないだ参照音声から写し直すより、もとの声に近い）。
         unmuffle は表現と参照音声の両方に同じだけ足す（こもりの判定は参照音声で測るので）。"""
-        tokens, model = await mix_tokens(mix, unmuffle)
-        takes = await read_references(mix, caption, sampler, unmuffle)
-        return takes, SpeakerTokens(lambda path: np.save(path, tokens), model)
+        tokens, model, with_summary = await mix_tokens(mix, unmuffle)
+        takes = await read_references(caption, sampler, mix=mix, unmuffle=unmuffle)
+        return takes, SpeakerTokens(lambda path: np.save(path, tokens), model, with_summary)
 
     async def extend(
         relatives: list[str], caption: str, sampler: dict
@@ -930,16 +945,18 @@ def data_router(
         return await speak_mix([(relative, 1.0) for relative in relatives], caption, sampler)
 
     async def read_references(
-        mix: list[tuple[str | MixVoice, float]],
         caption: str,
         sampler: dict,
+        *,
+        mix: list[tuple[str | MixVoice, float]] | None = None,
         unmuffle: float = 0.0,
+        sref: np.ndarray | None = None,
     ) -> list[bytes]:
         made = []
         # 1文ずつ頼む（まとめると Runner を塞ぎ、フックの読み上げが待たされる）
         for text in REFERENCE_TEXTS:
             result = await synthesize(
-                text, caption=caption, sampler=sampler, mix=mix, unmuffle=unmuffle
+                text, caption=caption, sampler=sampler, mix=mix, unmuffle=unmuffle, sref_tokens=sref
             )
             made.append(await asyncio.to_thread(result.path.read_bytes))
         return made
@@ -1002,6 +1019,32 @@ def data_router(
         take = await asyncio.to_thread(first.path.read_bytes)
         more, speaker = await extend([first.relative_path], body.caption, sampler)
         return await save_design(body.name, body.caption, [take, *more], speaker=speaker)
+
+    @router.post(
+        "/profiles/sref",
+        status_code=201,
+        response_model=ProfileItem,
+        summary="声質ガチャで引いた声を保存する",
+        tags=["声"],
+        responses={
+            409: _error("`sref_unsupported`（v5 PDD 以外）"),
+            503: _error("`model_load_failed` など（モデルを使えない）"),
+        },
+    )
+    async def sref_profile(body: SrefProfileBody):
+        """`/synthesize` に同じ `sref_seed` を渡して試聴できる。声の表現と、別の合成モデル用の参照音声を保存する。"""
+        tokens = await sref_tokens(body.sref_seed)
+        takes = await read_references(body.caption, master_sampler(None), sref=tokens)
+        return await save_design(
+            body.name,
+            body.caption,
+            takes,
+            source=SREF_SOURCE,
+            sref_seed=body.sref_seed,
+            speaker=SpeakerTokens(
+                lambda path: np.save(path, tokens), tts_model(), with_summary=True
+            ),
+        )
 
     @router.post(
         "/profiles/mix",

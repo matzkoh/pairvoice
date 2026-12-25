@@ -14,7 +14,7 @@ export function ListDetail({ header, list, children }: Props) {
   return (
     <div data-list-detail className="flex min-h-0 flex-1 flex-col">
       {header}
-      <div className="grid min-h-0 flex-1 grid-cols-[minmax(11rem,17rem)_minmax(0,1fr)] gap-5 max-md:gap-3">
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(11rem,17rem)_minmax(0,1fr)] gap-5 max-md:gap-3 max-sm:grid-cols-1 max-sm:grid-rows-[min(10rem,25%)_minmax(0,1fr)]">
         <div className="flex min-h-0 flex-col overflow-y-auto pb-4">{list}</div>
         <div className="min-h-0 overflow-y-auto rounded-t-2xl border border-b-0 bg-card px-7 pt-6 pb-16 max-md:px-4">
           {children}
