@@ -1,14 +1,19 @@
 """DeNA の重みはテストに載せず、出力の選び方と合成に入る条件を確かめる。"""
 
+import weakref
 from types import SimpleNamespace
 
 import huggingface_hub
 import mlx.core as mx
+import mlx.nn as nn
 import numpy as np
 import pytest
+from mlx_audio.tts.models.irodori_tts import ModelConfig
+from mlx_audio.tts.models.irodori_tts.config import IrodoriV5DiTConfig
 
+from pairvoice import speedups
 from pairvoice.config import PDD_4STEP, TTSConfig
-from pairvoice.pdd import _sample
+from pairvoice.pdd import PddModel, _sample
 from pairvoice.tts import MlxAudioBackend
 from tests.test_tts import FakeModel, FakeResult, make_backend
 
@@ -27,11 +32,10 @@ def test_each_step_uses_its_own_velocity_and_the_training_grid(steps):
     dit = SimpleNamespace(
         cfg=SimpleNamespace(latent_dim=2),
         dtype=mx.float32,
-        project_context=lambda cond: {},
         velocity=velocity,
     )
     cond = SimpleNamespace(context_mask=lambda: None, target_start=0)
-    actual = _sample(dit, cond, frames=3, steps=steps, seed=7)
+    actual = _sample(dit, cond, {}, frames=3, steps=steps, seed=7)
 
     # DeNA の 128 区間の時刻列を等間隔で間引いたもの。
     grid = np.cos(np.arange(129) * np.pi / 256).astype(np.float32)[:: 128 // steps]
@@ -42,6 +46,79 @@ def test_each_step_uses_its_own_velocity_and_the_training_grid(steps):
         np.testing.assert_allclose(inputs[i], expected, atol=1e-6)
         expected = expected + delta * heads[i]
     np.testing.assert_allclose(actual, expected, atol=1e-6)
+
+
+def tiny_pdd():
+    mx.random.seed(3)
+    dit = IrodoriV5DiTConfig(
+        model_dim=64,
+        num_layers=1,
+        num_heads=2,
+        text_encoder_config={
+            "vocab_size": 16,
+            "hidden_size": 32,
+            "intermediate_size": 64,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 2,
+        },
+        text_dim=32,
+        caption_dim=32,
+        speaker_dim=32,
+        speaker_layers=1,
+        speaker_heads=2,
+        prefix_dim=32,
+        prefix_layers=1,
+        prefix_heads=2,
+        timestep_embed_dim=32,
+        adaln_rank=8,
+        use_duration_predictor=False,
+    )
+    model = PddModel(ModelConfig(model_version=5, dit=dit))
+    model.model.out_proj = nn.Linear(dit.model_dim, 4 * dit.latent_dim)
+    model.set_dtype(mx.float16)
+    model._tokenizer = SimpleNamespace(
+        pad_token_id=0, bos_token_id=1, encode=lambda s, **kw: [len(s)]
+    )
+    return model
+
+
+def test_cached_timesteps_do_not_keep_the_model_alive():
+    model = tiny_pdd()
+    ref = weakref.ref(model.model)
+    speedups._prepare_diffusion_blocks(model.model)
+    del model
+    assert ref() is None
+
+
+def test_cached_conditions_and_timesteps_match_fresh_ones():
+    # 本文・話者・話し方を別々に替えて、全段の結果を比べる。
+    model = tiny_pdd()
+    one = mx.random.normal((1, 5, model.model.cfg.speaker_dim))
+    two = mx.random.normal((1, 7, model.model.cfg.speaker_dim))
+    cases = [
+        ("声", None),
+        ("声", None),
+        ("声", one),
+        ("声", one),
+        ("声", two),
+        ("別の声", two),
+        ("別の声", None),
+    ]
+
+    def run(i, caption, speaker):
+        ids = mx.arange(1, i + 3)[None]
+        cond, context = model._conditions(ids, mx.ones(ids.shape, mx.bool_), caption, speaker)
+        return _sample(model.model, cond, context, frames=i + 8, steps=4, seed=i)
+
+    expected = []
+    for i, case in enumerate(cases):
+        model._previous = None
+        expected.append(run(i, *case))
+    mx.eval(expected)
+    model._previous = None
+    speedups._prepare_diffusion_blocks(model.model)
+    for i, case in enumerate(cases):
+        np.testing.assert_array_equal(run(i, *case), expected[i])
 
 
 def test_download_requires_both_tokenizer_and_codec(monkeypatch, tmp_path):

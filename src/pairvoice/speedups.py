@@ -6,12 +6,13 @@ v4 系の DiT では、次の計算を減らす。
 
 - 条件の符号化（encode_conditions_full）: 1回の生成の中で、継続時間の予測とサンプラーが
   同じ入力で2回呼ぶので、2回目は1回目の結果を返す
-- 同じ話し方の caption と同じ話者のキー、RF サンプラーの時刻ごとの AdaLN 係数を使い回す
+- 同じ話し方の caption と同じ話者のキーを使い回す
 - 拡散ブロックの MLP の出力重みは、float32 への型変換を読み込み時に1回だけ行う
 - サンプラーの注意: 重みが0になるテキストの詰め物のキーを、値が変わらない単位で除く
 
 v4 系と v5 で共通の処理も速める。
 
+- RF サンプラーの時刻ごとの AdaLN 係数を使い回す
 - 無音の位置探し（_find_silence_point）: 窓ごとに GPU と同期していたのを、numpy でまとめて
   測ってから、しきい値に近い窓だけ元の式で確かめる
 - DACVAE のエンコードでも、重み正規化と snake 活性化にデコーダーと同じ最適化を使う
@@ -20,6 +21,7 @@ v4 系と v5 で共通の処理も速める。
   - 転置畳み込みを行列積に書き直す。MLX は転置畳み込みをゼロを挟んだ入力への畳み込みとして
     計算するので、掛け算の大半がゼロとの積になり遅い（1チャンクの時間の4割を占めていた）
   - snake 活性化を1つのカーネルにまとめる
+  - 連続する残差ブロックをまとめ、バイアスの加算と活性化の間で中間結果を書き戻さない
   - チャンクの間で GPU のキャッシュを捨てない
   - 無音として切り捨てる先のチャンクは解かない（チャンクの切り方とつなぎ方は変えない）
 
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import functools
 import types
+import weakref
 from collections import OrderedDict
 from collections.abc import Callable, Generator
 from contextlib import contextmanager
@@ -67,7 +70,9 @@ def install(model) -> bool:
         _prepare_diffusion_blocks(dit)
         _reuse_second_call(dit)
         _trim_text_padding(dit)
-    elif not (hasattr(dit, "encode_conditions") and hasattr(dit, "encode_speaker")):
+    elif hasattr(dit, "encode_conditions") and hasattr(dit, "encode_speaker"):
+        _prepare_diffusion_blocks(dit)
+    else:
         return False
 
     # 同じ引数と戻り値でも、ty は関数そのものの差し替えを認めない
@@ -75,7 +80,8 @@ def install(model) -> bool:
     _speed_up_encoder(dac.encoder, codec)
     _speed_up_decoder(dac.decoder, codec)
     _freeze_weight(dac.quantizer_out_proj, codec)
-    dac._decode_chunked = types.MethodType(_decode_chunked, dac)
+    # 差し替えたメソッドから本体を強参照すると、unload 後も重みが GC まで残る。
+    dac._decode_chunked = types.MethodType(_decode_chunked, weakref.proxy(dac))
     return True
 
 
@@ -143,20 +149,23 @@ class _Float32OutputProjection:
 def _prepare_diffusion_blocks(dit) -> None:
     """RF サンプラーの AdaLN の係数は、時刻と型だけで決まり、文や声には依存しない。"""
     from mlx_audio.tts.models.irodori_tts.model import IrodoriDiT, LowRankAdaLN
+    from mlx_audio.tts.models.irodori_tts.v5 import IrodoriDiTV5
 
-    if not isinstance(dit, IrodoriDiT) or dit.delta_cond_module is not None:
+    if not isinstance(dit, (IrodoriDiT, IrodoriDiTV5)) or dit.delta_cond_module is not None:
         return
     layers = [layer for b in dit.blocks for layer in (b.attention_adaln, b.mlp_adaln)]
     if not all(type(layer) is LowRankAdaLN for layer in layers):
         return
-    original = dit.forward_with_conditions
-    for block in dit.blocks:
-        proj = block.mlp.w2
-        if type(proj) is nn.Linear and "bias" not in proj and proj.weight.dtype == mx.float16:
-            proj.weight = proj.weight.astype(mx.float32)
-            mx.eval(proj.weight)
-            proj.__class__ = _subclass(type(proj), _Float32OutputProjection)
+    if isinstance(dit, IrodoriDiT):
+        for block in dit.blocks:
+            proj = block.mlp.w2
+            if type(proj) is nn.Linear and "bias" not in proj and proj.weight.dtype == mx.float16:
+                proj.weight = proj.weight.astype(mx.float32)
+                mx.eval(proj.weight)
+                proj.__class__ = _subclass(type(proj), _Float32OutputProjection)
 
+    method = "velocity" if isinstance(dit, IrodoriDiTV5) else "forward_with_conditions"
+    original = types.MethodType(getattr(type(dit), method), weakref.proxy(dit))
     recent = OrderedDict()
     slots = None
 
@@ -180,7 +189,7 @@ def _prepare_diffusion_blocks(dit) -> None:
         object.__setattr__(layer, "_modulation_slots", lambda: {} if slots is None else slots)
         object.__setattr__(layer, "_slot", index)
         layer.__class__ = _subclass(type(layer), _TimestepAdaLN)
-    dit.forward_with_conditions = forward
+    setattr(dit, method, forward)
 
 
 def _reuse_caption(dit) -> None:
@@ -475,9 +484,27 @@ def _speed_up_decoder(decoder, codec) -> None:
             _swap_snake(unit.act2, codec)
             _freeze_weight(unit.conv1, codec)
             _freeze_weight(unit.conv2, codec)
+        object.__setattr__(
+            block, "_residuals", _compile_residuals(block.block_4, block.block_5, block.block_8)
+        )
+        block.__class__ = _subclass(type(block), _FusedDecoderBlock)
     _freeze_weight(decoder.conv_in, codec)
     _swap_snake(decoder.snake_out, codec)
     _freeze_weight(decoder.conv_out, codec)
+
+
+def _compile_residuals(first, second, third):
+    # 残差ブロックは長さを変えない。末尾の短いチャンクにも同じ計算を使える。
+    return mx.compile(lambda x: third(second(first(x))), shapeless=True)
+
+
+class _FusedDecoderBlock:
+    block_0: nn.Module
+    block_1: nn.Module
+    _residuals: Callable[[mx.array], mx.array]
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self._residuals(self.block_1(self.block_0(x)))
 
 
 def _freeze_weight(module, codec) -> None:
