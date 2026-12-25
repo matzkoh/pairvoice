@@ -1,22 +1,6 @@
-// 2択を繰り返して、望みの声を探す（候補の範囲を半分ずつに切る）。
-//
-// 候補の範囲は、手持ちのきれいな声（caption から作った声）たちの混ぜ合わせの点の群れとして持つ。
-// 手持ちの声はアンケートの範囲で作るので、混ぜ合わせに少しの外挿を加えた全体の中を探し、
-// アンケートの範囲の少し外にある声にも届くようにする。
-//
-// 毎問、群れの中心をいまの見立てにする。A と B は、見立てを手持ちの声1本へ大きく寄せた声の
-// 組のうち、2つから等しく離れた面が群れをほぼ半分に切り、群れの広がる向きに沿って最も離れた組に
-// する。どちらも理想の声ではないがはっきり違うので迷わず選べ、答えで群れは半分に絞られる。
-// 範囲の端の2本を機械的に選ぶと、範囲が隅に寄ったとき毎回同じ組になり、面が範囲を通らずに
-// 切れなくなる。見立てを挟んで対称に離すと、外挿の上限で2つを十分に離せない。
-//
-// 選び間違いはありうるので、反対側の点も消さずに重みを下げるだけにする（答えが重なれば、
-// 間違った答えの分は他の答えで打ち消される）。手持ちの声は聞いている間に増やし、答えるたびに
-// 全体から撒き直した点を、それまでの答えすべてに照らして群れに入れる。
-//
-// 声の位置は話者ベクトル（モデル自身の声の物差し）で測る。混ぜた声の話者ベクトルは、
-// 重みに沿って混ぜた話者ベクトルとほぼ同じになることを確かめてある。声はどれも、caption から
-// 作ったきれいな声たちの混ぜ具合として持つ（合成した音声から表現を取り直すと音質が落ちる）。
+// 目標の声がありそうな範囲を、手持ちの声の混ぜ具合の点群で表す。
+// 距離は話者ベクトルで測る。試聴・保存には元の声の混ぜ具合をそのまま使う。
+// 合成した音声から話者の表現を取り直すと、声がずれて音質も落ちる。
 
 // vector は長さ1にそろえた話者ベクトル（voiceOf で作る）
 export type Voice = { path: string; vector: readonly number[] }
@@ -32,13 +16,9 @@ export type MixPart = { audio: string; weight: number }
 // 手持ちの声の重み（voices と同じ並び）
 export type Weights = readonly number[]
 
-// 1回の答え。A と B の話者ベクトルと、選んだ側
-export type Answer = {
-  a: readonly number[]
-  b: readonly number[]
-  choice: Choice
-  pair: readonly [number, number]
-}
+// 手持ちの声 i, j の間に A と B を置く。点 x が A に近いのは x・(vᵢ − vⱼ) > cut のとき。
+type Split = { pair: readonly [number, number]; cut: number }
+type Answer = Split & { choice: Choice }
 
 // 候補の範囲。points は手持ちの声の混ぜ合わせ（和が1。全体の中）の点の群れ
 export type Region = {
@@ -48,29 +28,17 @@ export type Region = {
   seed: number
 }
 
-// 1回の2択。center はいまの見立て
-// pair は A と B が寄った手持ちの声の番号
-export type Round = { center: Weights; a: Weights; b: Weights; pair: readonly [number, number] }
+export type Round = Split & { center: Weights; a: Weights; b: Weights }
 
-// 群れの点の数
 const POINTS = 600
-// 答えるたびに撒き直す点の数
-const FRESH = 2000
-// 点の散らし方。1 より小さいほど、少数の声の混ぜ合わせ（個性の残る声）に寄せる
-const ALPHA = 0.3
-// 答えの確かさ。A と B の話者ベクトルの距離の2乗の差（声どうしのふつうの距離の2乗が単位）に
-// 掛ける。大きいほど、答えに沿って群れを鋭く切る
-const SHARPNESS = 12
-// 全体。手持ちの声の混ぜ合わせに、負の重みの合計がこれまでの外挿を加えた範囲。手持ちの声は
-// アンケートの範囲で作るので、その少し外まで探せる。外挿が大きいほど声が崩れる
-const REACH = 0.5
-// A と B を、見立てから手持ちの声へどれだけ寄せるか。大きいほどはっきり違う
-const PROBE = 0.7
-// A と B が群れをどれだけ均等に切るか。片側に入る点の割合がこの幅を外れる組は選ばない
-const BALANCE = 0.2
-// 混ぜる重みのうち、これより小さいものは混ぜない（聞いて分かる違いにならず、合成の手間が増える）
-const MIN_WEIGHT = 0.02
-// 答えるたびに点を揺らす回数と幅（同じ点ばかりに偏らないように）
+// アンケートの少し外まで探す。外挿しすぎると声が崩れるので、負の重みの合計を制限する。
+const REACH = 0.35
+// 手持ちの声が増えても、点が均等な混ぜ合わせに集中しないよう、ディリクレ分布の濃度の和を固定する。
+const CONCENTRATION = 0.9
+// 選び間違いを後で取り戻せるよう、反対側にも点を残す。
+const KEEP_OTHER = 0.05
+// 端に寄ったときも、2人の間隔の36%までは聞き比べの幅を確保する。
+const MIN_RADIUS = 0.18
 const MOVES = 6
 const MOVE_SIZE = 0.15
 
@@ -91,88 +59,116 @@ export function withVoices(region: Region, voices: readonly Voice[]): Region {
   return { ...region, voices, points: region.points.map((p) => pad(p, voices.length)) }
 }
 
-// いまの見立て（群れの中心）と、A と B
+// どの組でも、2人を結ぶ軸への射影の中央値に垂直二等分面を合わせる。
+// その中で、候補の広がりと A・B の距離の積が大きい組ほど、違いが聞き取りやすく絞り込める。
 export function roundOf(region: Region): Round {
-  const { voices, points } = region
-  const center = mean(points)
-  const { gram } = spaceOf(voices)
-  const direction = widest(points, center, gram, rng(region.seed + 7919 * region.answers.length))
-  // 見立てを手持ちの声1本へ大きく寄せた声を候補にし、2つを分ける面が群れをほぼ半分に切る
-  // 組のうち、群れの広がる向きに沿って最も離れた組を A と B にする。前の問いと同じ組は避ける
-  const candidates = voices.map((_, i) =>
-    center.map((c, k) => (1 - PROBE) * c + (k === i ? PROBE : 0)),
-  )
-  const along = candidates.map((w) => quadOf(gram, w, direction))
-  const last = region.answers.at(-1)
-  const sample = sampleOf(region)
-  const share = (a: Weights, b: Weights) => sample.filter(halfOf(gram, a, b)).length / sample.length
-  let best: [number, number] | null = null
-  let bestGain = 0
+  const { voices, points, answers } = region
+  const center = centerOf(points)
+  const gram = gramOf(voices)
+  const projected = points.map((p) => gram.map((row) => dot(row, p)))
+  let best: Round | undefined
+  let bestGain = -1
+  // 直前と同じ組を避け、直近4問で聞いた声の組ほど優先度を下げる。
+  const recent = answers.slice(-4)
   for (let i = 0; i < voices.length; i++) {
-    for (let j = 0; j < voices.length; j++) {
-      const gain = along[i]! - along[j]!
+    for (let j = i + 1; j < voices.length; j++) {
+      const squared = 2 - 2 * gram[i]![j]!
+      if (squared < 1e-12) continue
+      const along = projected.map((p) => p[i]! - p[j]!).toSorted((x, y) => x - y)
+      const middle = (along.length - 1) / 2
+      const cut = (along[Math.floor(middle)]! + along[Math.ceil(middle)]!) / 2
+      // vⱼ を 0、vᵢ を 1 とすると、中点の射影は 0。端に寄るほど、遠い方を近づける。
+      // 外挿は端で A と B が聞き分けにくくなるときだけにする。
+      const mid = 0.5 + cut / squared
+      const room = Math.min(mid, 1 - mid)
+      const radius = Math.min(Math.max(room, MIN_RADIUS), room + REACH)
+      if (radius <= 0) continue
+      const same = (prev: Answer) => prev.pair[0] === i && prev.pair[1] === j
+      const spread = along.reduce((s, x) => s + Math.abs(x - cut), 0)
+      const gain =
+        recent.length && same(recent.at(-1)!)
+          ? 0
+          : (spread * radius) / (1 + recent.filter(same).length)
       if (gain <= bestGain) continue
-      if (last && last.pair[0] === i && last.pair[1] === j) continue
-      if (Math.abs(share(candidates[i]!, candidates[j]!) - 0.5) > BALANCE) continue
-      ;[best, bestGain] = [[i, j], gain]
+      bestGain = gain
+      const at = (t: number) => voices.map((_, k) => (k === i ? t : k === j ? 1 - t : 0))
+      best = { center, pair: [i, j], cut, a: at(mid + radius), b: at(mid - radius) }
     }
   }
-  // 半分に切れる組がないときは、群れの広がる向きの両端の組
-  best ??= [argmax(along), argmin(along)]
-  return { center, a: candidates[best[0]]!, b: candidates[best[1]]!, pair: best }
+  // 手持ちがすべて同じ声なら分けられない。次の声を待つ間も操作できるようにする。
+  return best ?? { center, pair: [0, 0], cut: 0, a: center, b: center }
 }
 
-// 点が A の側にあるか（A と B から等しく離れた面のどちら側か）。重みのまま、手持ちの声どうしの
-// 内積 G で測る: |x − b|² − |x − a|² = 2 xᵀG(a − b) + bᵀGb − aᵀGa
-function halfOf(gram: number[][], a: Weights, b: Weights) {
-  const g = gram.map((row) => dot(row, a) - dot(row, b))
-  const c = (quad(gram, b) - quad(gram, a)) / 2
-  return (p: Weights) => dot(p, g) + c > 0
-}
-
-// 答えを群れに入れる。選ばなかった側の点の重みを下げて引き直し、少し揺らす
+// 今回の答えで選んだ側を増やす。既存の点は過去の答えを反映済みなので、
+// 過去の答えを使うのは、点を別の場所へ動かしてよいか判定するときだけ。
 export function answer(region: Region, round: Round, choice: Choice): Region {
-  const { voices } = region
-  const n = voices.length
-  const answers = [
-    ...region.answers,
-    {
-      a: combine(voices, pad(round.a, n)),
-      b: combine(voices, pad(round.b, n)),
-      choice,
-      pair: round.pair,
-    },
-  ]
-  const fits = fitter(voices, answers)
+  const { voices, points } = region
+  const answers = [...region.answers, { pair: round.pair, cut: round.cut, choice }]
+  if (choice === 'skip') return { ...region, answers }
+
+  const gram = gramOf(voices)
+  const matches = answers
+    .filter((a) => a.choice !== 'skip')
+    .map(({ pair: [i, j], cut, choice: side }) => {
+      const axis = gram.map((row) => row[i]! - row[j]!)
+      return (p: Weights) => (side === 'a' ? dot(p, axis) > cut : dot(p, axis) <= cut)
+    })
+  const chosen = matches.at(-1)!
+  const selected = points.filter(chosen)
+  const other = points.filter((p) => !chosen(p))
+  if (!selected.length || !other.length) return { ...region, answers }
+
   const random = rng(region.seed + 104729 * answers.length)
-  // 手持ちの声すべてから撒き直した点と、これまでの点を合わせ、答えすべてに合う度合いで
-  // 引き直す（後から加わった声も、答えに合えば群れに入る）
-  const candidates = [...region.points, ...Array.from({ length: FRESH }, () => scatter(n, random))]
-  const scores = candidates.map(fits)
-  const top = Math.max(...scores)
-  const weights = scores.map((f) => Math.exp(f - top))
-  const total = weights.reduce((s, w) => s + w, 0)
-  let points = region.points.map(() => candidates[pick(weights, total * random())]!)
-  // それまでの答えすべてに合う向きへ、点を少しずつ揺らす（メトロポリス法）
-  points = points.map((p) => {
-    let [cur, fit] = [p, fits(p)]
-    for (let k = 0; k < MOVES; k++) {
-      const next = nudge(cur, random)
-      if (!next) continue
-      const nextFit = fits(next)
-      if (Math.log(random()) < nextFit - fit) [cur, fit] = [next, nextFit]
-    }
-    return cur
-  })
-  return { ...region, points, answers }
+  const misses = (p: Weights) => matches.reduce((n, fits) => n + (fits(p) ? 0 : 1), 0)
+  const keep = Math.round(points.length * (1 - KEEP_OTHER))
+  function draw(group: readonly Weights[], count: number, side: boolean) {
+    return Array.from({ length: count }, (_, index) => {
+      let cur = group[resampleIndex(index, count, group.length)]!
+      let score = misses(cur)
+      // 後から増えた声も試し、残りは近くで少しずつ重みを移す。過去の答えと矛盾する
+      // 回数が増える移動ほど採用しにくくする（メトロポリス法）。
+      for (let k = 0; k < MOVES; k++) {
+        const next = k < 2 ? scatter(voices.length, random) : nudge(cur, random)
+        if (!next || chosen(next) !== side) continue
+        const nextScore = misses(next)
+        if (random() < (KEEP_OTHER / (1 - KEEP_OTHER)) ** (nextScore - score)) {
+          cur = next
+          score = nextScore
+        }
+      }
+      // 複製した点が重なると次の中央値で分けられない。同じ側の別の点へ少しだけ寄せる。
+      const near = group[Math.floor(random() * group.length)]!
+      const pull = 0.1 * random()
+      return cur.map((v, k) => v + (near[k]! - v) * pull)
+    })
+  }
+  const next = [...draw(selected, keep, true), ...draw(other, points.length - keep, false)]
+  return { ...region, points: next, answers }
+}
+
+// 点の並びには前問の選択が反映されているので、片側の先頭だけから取り直すと偏る。
+function resampleIndex(index: number, count: number, size: number) {
+  //@ verify
+  //@ requires 0 <= index && index < count && size > 0
+  //@ ensures 0 <= \result && \result < size
+  //@ ensures \result * count <= index * size && index * size < (\result + 1) * count
+  return Math.floor((index * size) / count)
+}
+
+// 見立ての微小な成分は混ぜない。短い素材が1本でも残ると、合成時に全員がその長さに切られる。
+function centerOf(points: readonly Weights[]) {
+  const center = mean(points)
+  const kept = center.map((w) => (Math.abs(w) < 0.02 ? 0 : w))
+  const total = kept.reduce((s, w) => s + w, 0)
+  if (total <= 0 || negative(kept) > REACH * total) return center
+  return kept.map((w) => w / total)
 }
 
 export function mixOf(voices: readonly Voice[], weights: Weights): MixPart[] {
-  const kept = voices
+  // 小さな重みを落としたり丸めたりすると、耳で比べる2人と地図の切れ目がずれる。
+  return voices
     .map((voice, i) => ({ audio: voice.path, weight: weights[i] ?? 0 }))
-    .filter((part) => Math.abs(part.weight) >= MIN_WEIGHT)
-  const total = kept.reduce((s, part) => s + part.weight, 0)
-  return kept.map((part) => ({ ...part, weight: rounded(part.weight / total) }))
+    .filter((part) => Math.abs(part.weight) > 1e-12)
 }
 
 // 混ぜた声の見込みの話者ベクトル
@@ -185,76 +181,22 @@ export function combine(voices: readonly Voice[], weights: Weights) {
 
 // 群れの広がり（話者ベクトルでの、中心からの距離の2乗平均の平方根）
 export function spreadOf(region: Region) {
-  const { gram } = spaceOf(region.voices)
+  const gram = gramOf(region.voices)
   const center = mean(region.points)
   const sum = region.points.reduce((s, p) => s + quad(gram, sub(p, center)), 0)
   return Math.sqrt(Math.max(0, sum / region.points.length))
 }
 
-// 点 p が答えたちに合う度合い（対数）。A と B から等しく離れた面のどちら側か、どれだけ離れて
-// いるか。どちらとも言えないと答えた2択では、その面の近くほど合う
-function fitter(voices: readonly Voice[], answers: readonly Answer[]) {
-  const { scale } = spaceOf(voices)
-  const terms = answers.map(({ a, b, choice }) => {
-    const diff = sub(a, b)
-    return {
-      g: voices.map((v) => dot(v.vector, diff)),
-      c: (dot(b, b) - dot(a, a)) / 2,
-      choice,
-    }
-  })
-  return (p: Weights) =>
-    terms.reduce((s, { g, c, choice }) => {
-      // |x − b|² − |x − a|² の半分。A に近いほど正
-      const lean = (SHARPNESS * (dot(p, g) + c)) / scale
-      if (choice === 'skip') return s - (lean * lean) / 2
-      return s + logSigmoid(choice === 'a' ? lean : -lean)
-    }, 0)
-}
+// 手持ちの声どうしの内積。問いのたびに長い話者ベクトル同士を掛け直さず、重みのまま計算する。
+//@ skip
+const grams = new WeakMap<readonly Voice[], number[][]>()
 
-// 群れがいちばん広がっている向き（話者ベクトルで測った主成分）を、重みの向きで返す。
-// 共分散 C と話者ベクトルの内積 G で、d ← C G d を繰り返す（G の上での主成分）
-function widest(
-  points: readonly Weights[],
-  center: Weights,
-  gram: number[][],
-  random: () => number,
-) {
-  const n = center.length
-  const rows = points.map((p) => sub(p, center))
-  let d = sub(dirichlet(n, random, 1), center)
-  for (let it = 0; it < 40; it++) {
-    const gd = gram.map((row) => dot(row, d))
-    const next = weighted(
-      rows,
-      rows.map((r) => dot(r, gd)),
-    )
-    const len = Math.sqrt(quad(gram, next))
-    if (len < 1e-12) break
-    d = next.map((v) => v / len)
-  }
-  return d
-}
-
-// 手持ちの声の話者ベクトルどうしの内積と、声どうしのふつうの距離の2乗（2つずつの距離の
-// 平均の2乗）。手持ちの声の並びが変わるまで使い回す
-type Space = { gram: number[][]; scale: number }
-const spaces = new WeakMap<readonly Voice[], Space>()
-
-function spaceOf(voices: readonly Voice[]): Space {
-  const cached = spaces.get(voices)
+function gramOf(voices: readonly Voice[]): number[][] {
+  const cached = grams.get(voices)
   if (cached) return cached
   const gram = voices.map((x) => voices.map((y) => dot(x.vector, y.vector)))
-  let [sum, count] = [0, 0]
-  gram.forEach((row, i) => {
-    for (let j = i + 1; j < row.length; j++) {
-      sum += Math.sqrt(Math.max(0, 2 - 2 * row[j]!))
-      count++
-    }
-  })
-  const space = { gram, scale: count > 0 ? (sum / count) ** 2 : 1 }
-  spaces.set(voices, space)
-  return space
+  grams.set(voices, gram)
+  return gram
 }
 
 function project(frame: Frame, x: readonly number[]) {
@@ -272,7 +214,7 @@ export type MapData = {
   voices: MapPoint[]
   // 全体のふち（手持ちの声から外挿で届く点）
   whole: MapPoint[]
-  // いまの候補の範囲（群れの点の一部）
+  // いまの候補の範囲
   region: MapPoint[]
   // これまでの見立て（最初から今まで）
   trail: MapPoint[]
@@ -280,21 +222,15 @@ export type MapData = {
   b: MapPoint
 }
 
-// 群れから間引いて使う点の数（地図に描く点と、A と B の組が群れをどう切るか数える点）
-const SAMPLE_POINTS = 160
-
 export function mapOf(steps: readonly Step[]): MapData {
   const last = steps.at(-1)!
   const { region, round } = last
-  const frame = frameOf(last)
-  // 写像は線形で重みの和は1なので、声を先に地図へ写してから重みで混ぜる
-  const projectorOf = (voices: readonly Voice[]) => {
-    const xs = voices.map((v) => project(frame, v.vector))
-    const [px, py] = [xs.map((p) => p[0]), xs.map((p) => p[1])]
-    return (w: Weights): MapPoint => [dot(w, px), dot(w, py)]
-  }
-  const at = projectorOf(region.voices)
+  const frame = frameOf(last, steps[0]!)
+  // 手持ちの声は末尾に増えるので、以前の短い重みでも同じ座標を使える。
   const voices = region.voices.map((v) => project(frame, v.vector))
+  const xs = voices.map(([x]) => x)
+  const ys = voices.map(([, y]) => y)
+  const at = (w: Weights): MapPoint => [dot(w, xs), dot(w, ys)]
   // 全体の角は (1 + REACH)·vᵢ − REACH·vⱼ
   const whole = voices.flatMap((p, i) =>
     voices
@@ -304,54 +240,58 @@ export function mapOf(steps: readonly Step[]): MapData {
   return {
     voices,
     whole,
-    region: sampleOf(region).map(at),
-    trail: steps.map((s) => projectorOf(s.region.voices)(s.round.center)),
+    region: region.points.map(at),
+    trail: steps.map((s) => at(s.round.center)),
     a: at(round.a),
     b: at(round.b),
   }
 }
 
-// 地図の座標系。いまの見立てを原点に、横軸を B から A への向きにする（A と B を分ける面は
-// 縦の線になり、群れのどちら側が残るかが見たとおりになる）。縦軸は、それと直交する向きのうち
-// 群れがいちばん広がっている向き。問いごとに切る向きが変わるので、座標系も問いごとに変わる
+// 横軸は A から B への向き。縦軸に初期位置からの移動の残りを取ると、
+// 問いごとに地図が回転しても、スタートから今の見立てまでの距離は縮まない。
 type Frame = { origin: readonly number[]; axes: readonly [readonly number[], readonly number[]] }
 
-function frameOf({ region, round }: Step): Frame {
+function frameOf({ region, round }: Step, first: Step): Frame {
   const { voices } = region
   const origin = combine(voices, round.center)
-  const across = normalize(sub(combine(voices, round.a), combine(voices, round.b)))
-  const rows = sampleOf(region).map((p) => sub(combine(voices, p), origin))
-  const off = (x: readonly number[]) =>
-    sub(
-      x,
-      across.map((v) => v * dot(x, across)),
-    )
-  // 散らばりがいちばん大きい向き（べき乗法）。縦軸の上下は、1人目の声が上に来る向きにそろえる
-  let up = normalize(off(sub(voices[0]!.vector, origin)))
-  for (let it = 0; it < 30; it++) {
-    const next = off(
-      weighted(
-        rows,
-        rows.map((x) => dot(x, up)),
-      ),
-    )
-    if (dot(next, next) < 1e-18) break
-    up = normalize(next)
+  const across = normalize(sub(combine(voices, round.b), combine(voices, round.a)))
+  const off = (x: readonly number[]) => {
+    const d = sub(x, origin)
+    const along = dot(d, across)
+    return d.map((v, i) => v - along * across[i]!)
   }
-  if (dot(up, sub(voices[0]!.vector, origin)) < 0) up = up.map((v) => -v)
-  return { origin, axes: [across, up] }
+  let up = off(combine(first.region.voices, first.round.center))
+  if (dot(up, up) < 1e-18) {
+    // 初回や、横軸だけで移動を表せるときは、手持ちの声の広がりを見せる。
+    for (const voice of voices) {
+      const d = off(voice.vector)
+      if (dot(d, d) > dot(up, up)) up = d
+    }
+  }
+  return { origin, axes: [across, dot(up, up) < 1e-18 ? up.map(() => 0) : normalize(up)] }
 }
 
-// 群れから間引いた点
-function sampleOf(region: Region) {
-  const every = Math.max(1, Math.floor(region.points.length / SAMPLE_POINTS))
-  return region.points.filter((_, i) => i % every === 0)
+// 遠い声が加わると全体も広がる。各問で手持ちの声の広がりを単位にしてから初回と比べる。
+function relativeSpread(region: Region) {
+  const { voices } = region
+  const centroid = mean(voices.map((v) => v.vector))
+  // 各ベクトルは長さ1なので、重心からの距離の2乗平均は 1 − |重心|²。
+  const scale = Math.sqrt(Math.max(0, 1 - dot(centroid, centroid)))
+  return scale > 0 ? spreadOf(region) / scale : 0
 }
 
-// 問いごとの候補の広がり。最初の問いを 1 とする。答えるたびに狭まる
 export function spreadsOf(steps: readonly Step[]) {
-  const first = spreadOf(steps[0]!.region)
-  return steps.map((s) => (first > 0 ? spreadOf(s.region) / first : 0))
+  const first = relativeSpread(steps[0]!.region)
+  const spreads = [1]
+  for (const { region } of steps.slice(1)) {
+    // 見送った問いの間に届いた声は、次にどちらかを選ぶまで点群に入らない。
+    spreads.push(
+      region.answers.at(-1)?.choice === 'skip' || first === 0
+        ? spreads.at(-1)!
+        : relativeSpread(region) / first,
+    )
+  }
+  return spreads
 }
 
 // Σ weights[k]·rows[k]
@@ -376,7 +316,7 @@ function nudge(p: Weights, random: () => number): Weights | null {
 
 // 全体に散らした点。手持ちの声の混ぜ合わせを、均等な混ぜ合わせを中心に (1 + REACH) 倍に広げる
 function scatter(n: number, random: () => number) {
-  return dirichlet(n, random).map((w) => (1 + REACH) * w - REACH / n)
+  return dirichlet(n, random, CONCENTRATION / n).map((w) => (1 + REACH) * w - REACH / n)
 }
 
 function negative(w: Weights) {
@@ -391,37 +331,14 @@ function mean(points: readonly Weights[]) {
 }
 
 function quad(gram: number[][], d: Weights) {
-  return quadOf(gram, d, d)
-}
-
-// xᵀ G y
-function quadOf(gram: number[][], x: Weights, y: Weights) {
-  return gram.reduce((s, row, i) => s + x[i]! * dot(row, y), 0)
-}
-
-function argmax(xs: readonly number[]) {
-  return xs.reduce((top, v, i) => (v > xs[top]! ? i : top), 0)
-}
-
-function argmin(xs: readonly number[]) {
-  return xs.reduce((low, v, i) => (v < xs[low]! ? i : low), 0)
+  return gram.reduce((s, row, i) => s + d[i]! * dot(row, d), 0)
 }
 
 function pad(p: Weights, n: number) {
   return p.length >= n ? p : [...p, ...Array.from({ length: n - p.length }, () => 0)]
 }
 
-// 重みつきで1つ選ぶ（累積が at を超えた最初の添字）
-function pick(weights: readonly number[], at: number) {
-  let acc = 0
-  for (let i = 0; i < weights.length; i++) {
-    acc += weights[i]!
-    if (acc >= at) return i
-  }
-  return weights.length - 1
-}
-
-function dirichlet(n: number, random: () => number, alpha = ALPHA) {
+function dirichlet(n: number, random: () => number, alpha: number) {
   const e = Array.from({ length: n }, () => gamma(alpha, random))
   const total = e.reduce((s, v) => s + v, 0)
   return e.map((v) => v / total)
@@ -445,10 +362,6 @@ function gamma(alpha: number, random: () => number): number {
   }
 }
 
-function logSigmoid(x: number) {
-  return x >= 0 ? -Math.log1p(Math.exp(-x)) : x - Math.log1p(Math.exp(x))
-}
-
 // 決まった種から決まった並びを返す乱数（mulberry32）。同じ答えなら同じ群れになる
 function rng(seed: number) {
   let s = seed >>> 0
@@ -459,10 +372,6 @@ function rng(seed: number) {
     t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296
   }
-}
-
-function rounded(x: number) {
-  return Number(x.toFixed(3))
 }
 
 function sub(x: readonly number[], y: readonly number[]) {

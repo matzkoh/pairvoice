@@ -4,15 +4,36 @@ import { apiSend } from '@/lib/api'
 import type { ProfileItem } from '@/lib/api-types'
 import { type MixSource, speakOnce } from '@/lib/speak'
 
-// 混ぜた声を試聴用に合成する（読み上げと同じ段数）
-export async function synth(
+import { seedsFor } from './useTakes'
+import type { MixPart } from './voiceRegion'
+
+// 2択では素材が澄んでいても、混ぜて読ませた音がこもることがある。
+// 話者はそのままで読み方の種だけ変える。失敗が続いたら別の組に進めるようにする。
+export const MIX_ATTEMPTS = 3
+
+export function pickQueryOptions(
   text: string,
   caption: string,
   seed: number,
-  mix: readonly MixSource[],
+  mix: readonly MixPart[],
 ) {
-  return (await speakOnce({ text, caption, sampler: { rng_seed: seed }, mix: [...mix] }))
-    .relative_path
+  return queryOptions({
+    queryKey: ['pick-mix', text, caption, seed, mix] as const,
+    queryFn: async ({ signal }) => {
+      for (let i = 0; i < MIX_ATTEMPTS; i++) {
+        const used = i === 0 ? seed : seedsFor(null, 1)[0]!
+        const take = await speakOnce(
+          { text, caption, sampler: { rng_seed: used }, mix: [...mix] },
+          signal,
+        )
+        if (!take.band_limited) return { relative_path: take.relative_path, seed: used }
+      }
+      throw new Error(`${MIX_ATTEMPTS} 回ともこもった音になりました。別の組か文を試してください`)
+    },
+    staleTime: Infinity,
+    gcTime: Infinity,
+    retry: false,
+  })
 }
 
 // 合成した音声は (文, caption, seed, 混ぜ具合) で決まる。戻ったときに取り直さない
@@ -23,8 +44,8 @@ export function mixQueryOptions(
   mix: readonly MixSource[],
 ) {
   return queryOptions({
-    queryKey: ['pick-mix', text, caption, seed, mix] as const,
-    queryFn: async () => ({ relative_path: await synth(text, caption, seed, mix) }),
+    queryKey: ['mix', text, caption, seed, mix] as const,
+    queryFn: () => speakOnce({ text, caption, sampler: { rng_seed: seed }, mix: [...mix] }),
     staleTime: Infinity,
     gcTime: Infinity,
     retry: false,

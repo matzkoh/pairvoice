@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { cn } from 'cn'
 import { Play } from 'lucide-react'
 import { useEffect, useEffectEvent, useState } from 'react'
@@ -7,7 +7,7 @@ import { Button } from '@/components/ui/button'
 import { toErrorMessage } from '@/lib/api'
 import { audioFileUrl } from '@/lib/speak'
 
-import { createFromMix, mixQueryOptions } from './mixSynth'
+import { createFromMix, pickQueryOptions } from './mixSynth'
 import { ProgressBar } from './ProgressBar'
 import type { ProfileStatus } from './queries'
 import { RetryNote } from './RetryNote'
@@ -33,7 +33,7 @@ type Props = {
 
 // 見つけた声（候補の範囲の真ん中、これまでの答えを積み上げた声）を聴いて、気に入ったら
 // この声に決める。2択を終わらせる出口なので、範囲が狭まるほど目立たせる。
-// 2択を聞いている間は Runner を空けておきたいので、聴くと決めたときだけ合成する
+// 2択を聞いている間は Runner を空けておきたいので、試聴・保存のときだけ合成する
 export function BestVoice({
   mix,
   text,
@@ -47,7 +47,9 @@ export function BestVoice({
   // 聴くと決めた声。範囲が動いたら、また聴くと決めるまで合成しない
   const [wantedFor, setWantedFor] = useState<readonly MixPart[] | null>(null)
   const wanted = wantedFor === mix
-  const take = useQuery({ ...mixQueryOptions(text, caption, seed, mix), enabled: wanted })
+  const client = useQueryClient()
+  const options = pickQueryOptions(text, caption, seed, mix)
+  const take = useQuery({ ...options, enabled: wanted })
   const path = take.data?.relative_path
 
   function play() {
@@ -95,7 +97,11 @@ export function BestVoice({
           label="見つけた声"
           openLabel="この声に決める"
           prominent={stage === 'ready'}
-          create={(name) => createFromMix(name, mix, seed)}
+          create={async (name) => {
+            // 試聴を飛ばしたときも音を確認し、試聴済みならその種を再利用する。
+            const checked = await client.query(options)
+            return createFromMix(name, mix, checked.seed)
+          }}
           onStatus={onStatus}
           onCreated={onCreated}
         />

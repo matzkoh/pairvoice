@@ -154,8 +154,7 @@ class SynthesisResponse(BaseModel):
     duration: float = Field(description="長さ（秒）")
     band_limited: bool | None = Field(
         default=None,
-        description="`design` の合成だけ測る。12.5〜16kHz がほぼ空の、こもった音か"
-        "（caption だけで作る声は seed しだいでそうなり、混ぜた声にもそのまま移る）",
+        description="`design` と `mix` の合成で測る。8〜10kHz に比べて 12.5〜16kHz が大きく落ちた、こもった音か",
     )
 
 
@@ -600,8 +599,8 @@ def create_app(engine: Engine) -> FastAPI:
             unmuffle=request.unmuffle,
         )
         response = speech_response(result)
-        if request.design:
-            # caption だけの声は混ぜる材料になるので、こもった音かを添える（読み上げでは測らない）
+        if request.design or request.mix:
+            # 2択の素材と、実際に聞き比べる音の両方を測る。
             response["band_limited"] = await engine.band_limited(result.path)
         return response
 

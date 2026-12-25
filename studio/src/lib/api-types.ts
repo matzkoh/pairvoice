@@ -160,7 +160,7 @@ export type FoldJob = {
 export type SpeakResponse = {
   relative_path: string
   duration: number
-  // design の合成だけ。上の帯域が切れた、こもった音か
+  // design と mix の合成。上の帯域が切れた、こもった音か
   band_limited?: boolean | null
 }
 

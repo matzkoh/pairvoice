@@ -9,7 +9,7 @@ import { toErrorMessage } from '@/lib/api'
 import { useHotkeys } from '@/lib/hotkeys'
 import { audioFileUrl } from '@/lib/speak'
 
-import { mixQueryOptions } from './mixSynth'
+import { pickQueryOptions } from './mixSynth'
 import type { ProfileStatus } from './queries'
 import { RetryNote } from './RetryNote'
 import type { Choice, MixPart, Side } from './voiceRegion'
@@ -49,9 +49,9 @@ export function PickRound({
 }: Props) {
   // A と B は1件ずつ順に合成する（まとめると Runner を塞ぎ、フックの読み上げが待たされる）。
   // A ができたらすぐ鳴らし、聞いている間に B を作る
-  const a = useQuery(mixQueryOptions(text, caption, seed, mix.a))
+  const a = useQuery(pickQueryOptions(text, caption, seed, mix.a))
   const b = useQuery({
-    ...mixQueryOptions(text, caption, seed, mix.b),
+    ...pickQueryOptions(text, caption, a.data?.seed ?? seed, mix.b),
     enabled: a.isSuccess,
   })
   const audio: Record<Side, UseQueryResult<{ relative_path: string }>> = { a, b }
@@ -81,7 +81,8 @@ export function PickRound({
 
   // A ができたら鳴らし、B ができたら A の後に続ける（A を聞き終えていればすぐ鳴らす）
   const pathA = a.data?.relative_path
-  const pathB = b.data?.relative_path
+  // B だけ前の問いで合成済みでも、A より先には鳴らさない。
+  const pathB = a.isSuccess ? b.data?.relative_path : undefined
   const onReadyA = useEffectEvent(() => play('a'))
   const onReadyB = useEffectEvent(() => {
     const el = player.current
@@ -129,14 +130,14 @@ export function PickRound({
               key={side}
               aria-current={playing === side}
               className={cn(
-                'space-y-3 rounded-xl border-2 border-transparent bg-background p-3',
+                '@container space-y-3 rounded-xl border-2 border-transparent bg-background p-3',
                 // 地図（VoiceMap）の A と B と同じ色で囲む
                 playing === side && (side === 'a' ? 'border-(--pick-a)' : 'border-(--pick-b)'),
               )}
             >
               <Button
                 variant="outline"
-                className="h-14 w-full justify-start gap-3 bg-card text-base"
+                className="h-14 w-full justify-start gap-1.5 bg-card px-2 text-base @min-[180px]:gap-3 @min-[180px]:px-4"
                 aria-label={`${name} を再生`}
                 disabled={!path}
                 onClick={() => play(side)}
@@ -150,13 +151,13 @@ export function PickRound({
                 >
                   {name}
                 </span>
-                <Kbd>{i + 1}</Kbd>
+                <Kbd className="hidden @min-[180px]:inline-flex">{i + 1}</Kbd>
                 {audio[side].isFetching && (
                   <span className="text-xs font-normal text-muted-foreground">生成中…</span>
                 )}
                 {playing === side && (
                   <span className="ml-auto flex items-center gap-1 text-xs font-medium">
-                    <Volume2 className="size-3.5 animate-pulse" />
+                    <Volume2 className="hidden size-3.5 animate-pulse @min-[180px]:block" />
                     再生中
                   </span>
                 )}

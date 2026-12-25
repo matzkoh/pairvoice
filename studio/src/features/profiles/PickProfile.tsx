@@ -281,7 +281,7 @@ function Climb({
   function onAnswer(choice: Choice) {
     // 前の問いの音は止まる（作り直しで <audio> ごと外れ、pause が届かないことがある）
     setPlaying(null)
-    const region = withVoices(answer(current.region, current.round, choice), voices)
+    const region = answer(withVoices(current.region, voices), current.round, choice)
     setSteps([...steps, { region, round: roundOf(region) }])
   }
 
@@ -317,8 +317,7 @@ function Climb({
   return (
     <div className="max-w-2xl space-y-5">
       <PickRound
-        // 1問ごとに作り直し、名前の入力や保存済みの印を次の問いへ持ち越さない。地図は外に
-        // 置いて作り直さず、問いのあいだの動きを見せる
+        // 1問ごとに作り直し、再生待ちの音を次の問いへ持ち越さない
         key={steps.length}
         mix={mix}
         index={steps.length}
@@ -340,7 +339,7 @@ function Climb({
         />
       )}
       <BestVoice
-        narrowed={1 - spreads.at(-1)!}
+        narrowed={Math.max(0, 1 - spreads.at(-1)!)}
         onPlay={onPlay}
         mix={mix.center}
         text={text}

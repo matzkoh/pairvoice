@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { apiSend, isRecord } from '@/lib/api'
 
+import { MIX_ATTEMPTS } from './mixSynth'
 import { FIRST_VOICES, PickProfile, VOICE_ATTEMPTS } from './PickProfile'
 
 vi.mock('@/lib/api', async (importOriginal) => {
@@ -100,22 +101,21 @@ const main = (mix: readonly { audio: string; weight: number }[]) =>
 // プロファイルの画面の再生（いまの見立てを鳴らすのに使う）
 const onPlay = vi.fn()
 
-// muffled は、サーバーが上の帯域が切れていると測る合成（design の合成の何本目か、1から）
+// サーバーが上の帯域が切れていると測る合成（何本目か、1から）
 function mockServer(muffled: (n: number) => boolean = () => false) {
   let n = 0
   let anchor = 0
-  vi.mocked(apiSend).mockImplementation(async (path: string, _method, body) => {
+  vi.mocked(apiSend).mockImplementation(async (path: string) => {
     if (path === '/speaker-vector') {
       // 声ごとに向きの違う話者ベクトル
       const i = anchor++
       return { vector: Array.from({ length: 6 }, (_, j) => (i === j ? 1 : 0.2)) }
     }
     const take = ++n
-    const design = isRecord(body) && body.design === true
     return {
       relative_path: `generations/${take}.wav`,
       duration: 3,
-      ...(design && { band_limited: muffled(take) }),
+      band_limited: muffled(take),
     }
   })
 }
@@ -150,7 +150,7 @@ async function startPicking(known: Record<string, string> = {}, muffled?: (n: nu
   )
 }
 
-it('答えた軸の声と、残りをでたらめにした声を作り、A と B は見立てを別々の声へ大きく寄せて混ぜる', async () => {
+it('答えた軸をそろえ、A と B は別々の声に寄せて同じ種で読む', async () => {
   await startPicking({ 性別: '女性' })
 
   // 始める前に3人。1人目は答えた軸だけの caption
@@ -163,7 +163,7 @@ it('答えた軸の声と、残りをでたらめにした声を作り、A と B
   // 混ぜた声には答えた軸だけを caption で伝え、声の個体は混ぜ具合が決める
   expect(a!.caption).toBe('女性の声。')
   expect(b!.seed).toBe(a!.seed)
-  // A と B は見立て（はじめは3人の混ぜ合わせ）を、それぞれ別の1人へ大きく寄せる
+  // 最初の3人から2人を選び、候補が半々に分かれる配合で聞き比べる
   const firstThree = [wav(1), wav(2), wav(3)]
   for (const call of [a!, b!]) {
     expect(call.mix!.every((part) => firstThree.includes(part.audio))).toBe(true)
@@ -172,6 +172,8 @@ it('答えた軸の声と、残りをでたらめにした声を作り、A と B
   expect(main(a!.mix!).weight).toBeGreaterThan(0.7)
   expect(main(b!.mix!).weight).toBeGreaterThan(0.7)
   expect(main(a!.mix!).audio).not.toBe(main(b!.mix!).audio)
+  expect(screen.getByText('A 側 300点')).toBeTruthy()
+  expect(screen.getByText('B 側 300点')).toBeTruthy()
 })
 
 it('こもった音になった声は混ぜずに捨て、seed を変えて作り直す', async () => {
@@ -202,6 +204,28 @@ it('作り直してもこもった音にしかならなければ、作れなか�
   expect(designCalls()).toHaveLength(VOICE_ATTEMPTS)
   expect(mixCalls()).toHaveLength(0)
   expect(screen.getByRole('button', { name: 'もう一度' })).toBeTruthy()
+})
+
+it('素材が澄んでいても、混ぜてこもった A は同じ配合で作り直してから再生する', async () => {
+  mockServer((n) => n === FIRST_VOICES + 1)
+  beginPicking()
+  await waitFor(() => expect(mixCalls()).toHaveLength(3))
+  const [bad, clear, b] = mixCalls()
+  expect(clear!.mix).toEqual(bad!.mix)
+  expect(clear!.seed).not.toBe(bad!.seed)
+  expect(b!.seed).toBe(clear!.seed)
+  expect(player().src).toContain(encodeURIComponent(wav(FIRST_VOICES + 2)))
+})
+
+it('混ぜてこもった音が続くと、再生せず別の組に進める', async () => {
+  mockServer((n) => n > FIRST_VOICES && n <= FIRST_VOICES + MIX_ATTEMPTS)
+  beginPicking()
+  await screen.findByText(/回ともこもった音/)
+  expect(mixCalls()).toHaveLength(MIX_ATTEMPTS)
+  expect(player().src).toBe('')
+  fireEvent.click(screen.getByRole('button', { name: 'どちらとも言えない' }))
+  await screen.findByText('第2問')
+  await waitFor(() => expect(playingCard()).toBeTruthy())
 })
 
 it('A に続けて B を鳴らし、鳴っている側のカードを示す', async () => {

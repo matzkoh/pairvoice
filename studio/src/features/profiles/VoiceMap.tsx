@@ -10,12 +10,9 @@ const H = 220
 const PAD = 22
 
 const SIDE_COLOR = { a: 'var(--pick-a)', b: 'var(--pick-b)' } as const
-// 問いが変わったときの動き。印と線はばねで移す
-const SPRING = { type: 'spring', stiffness: 140, damping: 22 } as const
 
-// 声の空間の地図。外挿まで含めた全体と、手持ちの声が囲むアンケートの範囲、いまの候補の範囲
-// （斜線）、見立てとその道のり、A と B と2つを分ける切れ目を描く。見立てを原点に、横軸を B から
-// A への向きにするので、切れ目は縦の線になり、答えで範囲のどちら側が残るかが見たとおりになる
+// A と B の向きを横軸に取り、カードと同じく左を A、右を B にする。
+// 問いごとに座標系が変わるので、点と切れ目は同時に切り替える。
 export function VoiceMap({ map, playing }: Props) {
   const shape = useMemo(() => {
     const { sx, sy } = scales(map)
@@ -25,6 +22,7 @@ export function VoiceMap({ map, playing }: Props) {
     const voices = map.voices.map(at)
     const whole = map.whole.map(at)
     const region = map.region.map(at)
+    const mid = (a[0] + b[0]) / 2
     return {
       trail,
       best: trail.at(-1)!,
@@ -32,18 +30,21 @@ export function VoiceMap({ map, playing }: Props) {
       b,
       voices,
       region,
+      counts: {
+        a: region.filter(([x]) => x < mid).length,
+        b: region.filter(([x]) => x > mid).length,
+      },
       whole: hull(whole),
       survey: hull(voices),
       narrowed: hull(core(region, trail.at(-1)!)),
-      halves: halfPlanes(a, b),
-      cut: cutLine(a, b),
+      mid,
     }
   }, [map])
-  const { trail, best, a, b, voices, region, whole, survey, narrowed, halves, cut } = shape
+  const { trail, best, a, b, voices, region, whole, survey, narrowed, mid } = shape
 
   return (
     <figure className="space-y-2">
-      <Legend />
+      <Legend counts={shape.counts} />
       <div>
         <svg
           viewBox={`0 0 ${W} ${H}`}
@@ -62,17 +63,8 @@ export function VoiceMap({ map, playing }: Props) {
               <line x1={0} y1={0} x2={0} y2={6} className="stroke-foreground" strokeWidth={1} />
             </pattern>
           </defs>
-          {/* 切れ目の両側をうっすら塗り分ける */}
-          {(['a', 'b'] as const).map((side) => (
-            <motion.polygon
-              key={side}
-              initial={false}
-              animate={{ points: outline(halves[side]) }}
-              transition={SPRING}
-              fill={SIDE_COLOR[side]}
-              opacity={0.07}
-            />
-          ))}
+          <rect width={mid} height={H} fill={SIDE_COLOR.a} opacity={0.07} />
+          <rect x={mid} width={W - mid} height={H} fill={SIDE_COLOR.b} opacity={0.07} />
           {/* 全体（手持ちの声から外挿で届く範囲） */}
           <polygon
             points={outline(whole)}
@@ -108,20 +100,19 @@ export function VoiceMap({ map, playing }: Props) {
               cx={x}
               cy={y}
               r={1}
-              className="pointer-events-none fill-foreground"
-              opacity={0.25}
+              fill={x < mid ? SIDE_COLOR.a : SIDE_COLOR.b}
+              opacity={0.32}
             />
           ))}
-          {cut && (
-            <motion.line
-              initial={false}
-              animate={{ x1: cut[0][0], y1: cut[0][1], x2: cut[1][0], y2: cut[1][1] }}
-              transition={SPRING}
-              className="stroke-muted-foreground"
-              strokeWidth={1.5}
-              strokeDasharray="5 4"
-            />
-          )}
+          <line
+            x1={mid}
+            x2={mid}
+            y1={0}
+            y2={H}
+            className="stroke-muted-foreground"
+            strokeWidth={1.5}
+            strokeDasharray="5 4"
+          />
           {/* 手持ちの声 */}
           {voices.map(([x, y], i) => (
             <circle
@@ -135,10 +126,8 @@ export function VoiceMap({ map, playing }: Props) {
             />
           ))}
           {/* 見立ての道のり */}
-          <motion.polyline
-            initial={false}
-            animate={{ points: trail.map((p) => p.join(',')).join(' ') }}
-            transition={SPRING}
+          <polyline
+            points={outline(trail)}
             fill="none"
             className="pointer-events-none stroke-foreground"
             strokeOpacity={0.45}
@@ -150,19 +139,23 @@ export function VoiceMap({ map, playing }: Props) {
               key={i}
               cx={x}
               cy={y}
-              r={2}
-              className="pointer-events-none fill-foreground"
-              opacity={0.3 + (0.4 * (i + 1)) / trail.length}
+              r={i === 0 ? 4 : 2}
+              className={i === 0 ? 'fill-background stroke-foreground' : 'fill-foreground'}
+              opacity={i === 0 ? 1 : 0.3 + (0.4 * (i + 1)) / trail.length}
             />
           ))}
           {/* いまの見立て */}
-          <motion.g initial={false} animate={{ x: best[0], y: best[1] }} transition={SPRING}>
-            <circle r={4.5} className="fill-foreground stroke-background" strokeWidth={2} />
-          </motion.g>
+          <circle
+            cx={best[0]}
+            cy={best[1]}
+            r={4.5}
+            className="fill-foreground stroke-background"
+            strokeWidth={2}
+          />
           {(['a', 'b'] as const).map((side) => {
             const [x, y] = side === 'a' ? a : b
             return (
-              <motion.g key={side} initial={false} animate={{ x, y }} transition={SPRING}>
+              <g key={side} transform={`translate(${x} ${y})`}>
                 {playing === side && (
                   <motion.circle
                     r={11}
@@ -186,7 +179,7 @@ export function VoiceMap({ map, playing }: Props) {
                 >
                   {side.toUpperCase()}
                 </text>
-              </motion.g>
+              </g>
             )
           })}
         </svg>
@@ -195,7 +188,7 @@ export function VoiceMap({ map, playing }: Props) {
   )
 }
 
-function Legend() {
+function Legend({ counts }: { counts: Record<Side, number> }) {
   return (
     <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
       {(['a', 'b'] as const).map((side) => (
@@ -204,9 +197,13 @@ function Legend() {
             className="size-3 rounded-full border-2 bg-background"
             style={{ borderColor: SIDE_COLOR[side] }}
           />
-          {side.toUpperCase()}
+          {side.toUpperCase()} 側 {counts[side]}点
         </li>
       ))}
+      <li className="flex items-center gap-1.5">
+        <span className="size-2.5 rounded-full border border-foreground" />
+        初期位置
+      </li>
       <li className="flex items-center gap-1.5">
         <span className="size-2.5 rounded-full bg-foreground" />
         見つけた声
@@ -253,49 +250,6 @@ function scales(map: MapData) {
     sx: (x: number) => W / 2 + (x - cx) * k,
     sy: (y: number) => H / 2 - (y - cy) * k,
   }
-}
-
-// 切れ目（A と B の垂直二等分線）を、地図の枠いっぱいに引いた2点
-function cutLine(a: MapPoint, b: MapPoint): [MapPoint, MapPoint] | null {
-  const [dx, dy] = [b[0] - a[0], b[1] - a[1]]
-  const len = Math.hypot(dx, dy)
-  if (len < 1e-6) return null
-  const [mx, my] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
-  const [tx, ty] = [-dy / len, dx / len]
-  const reach = W + H
-  return [
-    [mx - tx * reach, my - ty * reach],
-    [mx + tx * reach, my + ty * reach],
-  ]
-}
-
-// 地図の枠を、切れ目で A の側と B の側に切り分けた2つの多角形
-function halfPlanes(a: MapPoint, b: MapPoint): Record<Side, MapPoint[]> {
-  const frame: MapPoint[] = [
-    [0, 0],
-    [W, 0],
-    [W, H],
-    [0, H],
-  ]
-  const [nx, ny] = [b[0] - a[0], b[1] - a[1]]
-  const [mx, my] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]
-  const f = (p: MapPoint) => (p[0] - mx) * nx + (p[1] - my) * ny
-  const clip = (keep: (v: number) => boolean) => {
-    const out: MapPoint[] = []
-    frame.forEach((p, i) => {
-      const q = frame[(i + 1) % frame.length]!
-      const [fp, fq] = [f(p), f(q)]
-      if (keep(fp)) out.push(p)
-      if (keep(fp) !== keep(fq)) {
-        const t = fp / (fp - fq)
-        out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])])
-      }
-    })
-    // 多角形の頂点の数を問いのあいだでそろえる（数が変わると形の動きが崩れる）
-    while (out.length < 5) out.push(out.at(-1) ?? [0, 0])
-    return out
-  }
-  return { a: clip((v) => v < 0), b: clip((v) => v >= 0) }
 }
 
 // 点たちを囲むいちばん小さい凸多角形（Andrew の単調連鎖法）

@@ -683,15 +683,20 @@ def test_synthesize_forwards_unmuffle_only_with_mix():
 
 
 @pytest.mark.parametrize("muffled", [True, False])
-def test_synthesize_reports_band_limited_only_for_design(muffled):
+def test_synthesize_reports_band_limited_for_design_and_mix(muffled):
     tts = FakeTTS()
     tts.muffled = muffled
     _, client = build(tts=tts)
 
     design = client.post("/synthesize", json={"text": "候補", "caption": "声。", "design": True})
+    mixed = client.post(
+        "/synthesize",
+        json={"text": "候補", "mix": [{"audio": "generations/a.wav", "weight": 1}]},
+    )
     plain = client.post("/synthesize", json={"text": "候補"})
 
     assert design.json()["band_limited"] is muffled
+    assert mixed.json()["band_limited"] is muffled
     assert plain.json()["band_limited"] is None
 
 
