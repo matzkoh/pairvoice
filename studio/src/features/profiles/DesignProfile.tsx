@@ -5,8 +5,7 @@ import { SPOKEN } from '@/components/spoken'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
-import type { SamplerOverrides } from '@/lib/api-types'
-import { audioFileUrl } from '@/lib/speak'
+import type { ModelState, SamplerOverrides } from '@/lib/api-types'
 
 import { Field } from './Field'
 import { createFromSref, createFromTake } from './mixSynth'
@@ -14,16 +13,19 @@ import type { ProfileStatus } from './queries'
 import { initialValues, MAX_CANDIDATES } from './samplerKnobs'
 import { SaveAsProfile } from './SaveAsProfile'
 import { useAnchoredText } from './useAnchoredText'
+import type { Playback } from './useProfilePlayer'
 import { SREF_SEED_LIMIT, type Take, useTakes } from './useTakes'
 
 type Props = {
   sref?: boolean
+  srefState?: ModelState
+  playback?: Playback | null
   initialCaption: string
   // 候補に読ませる文。pairvoice が止まっている間は空。
   anchorText: string
   sampler?: SamplerOverrides
   pairvoiceDown: boolean
-  onPlay: (url: string) => void
+  onPlayCandidate: (relativePath: string) => void
   onStatus: (status: ProfileStatus) => void
   onCreated: (id: string) => void
 }
@@ -31,11 +33,13 @@ type Props = {
 // caption から作るときは試聴音声、声質ガチャでは声のシードから、選んだ声を保存する。
 export function DesignProfile({
   sref = false,
+  srefState,
+  playback,
   initialCaption,
   anchorText,
   sampler,
   pairvoiceDown,
-  onPlay,
+  onPlayCandidate,
   onStatus,
   onCreated,
 }: Props) {
@@ -47,11 +51,20 @@ export function DesignProfile({
   const validSeed = seed === null || (/^\d+$/.test(seedText.trim()) && seed < SREF_SEED_LIMIT)
   const mode = sref ? 'sref' : 'design'
   const candidateCount = seed === null ? count : 1
-  const { takes, running, start, stop } = useTakes({
-    onReady: (relativePath) => onPlay(audioFileUrl(relativePath)),
-  })
+  const { takes, running, start, stop } = useTakes({ onReady: onPlayCandidate })
   const canGenerate =
     !running && !pairvoiceDown && text.trim() !== '' && (sref ? validSeed : caption.trim() !== '')
+
+  function hint() {
+    if (!sref)
+      return 'caption から seed だけ変えた候補を作ります。選んだ候補の声をそのまま保存します。'
+    if (takes.some((take) => take.status === 'done'))
+      return '生成済みの候補は再生ボタンで何度でも聴けます。'
+    if (srefState === 'downloading') return 'Sref のモデルをダウンロード中です（約103 MB）。'
+    if (srefState === 'loading') return 'Sref のモデルを読み込んでいます。'
+    if (srefState === 'loaded') return 'Sref の準備ができています。'
+    return 'モデルが手元にない場合のみ、初回に約103 MBをダウンロードします。'
+  }
 
   function generate() {
     if (!canGenerate) return
@@ -111,14 +124,7 @@ export function DesignProfile({
           />
         </Field>
       )}
-      <Field
-        label="候補"
-        hint={
-          sref
-            ? '初回のみ Sref のモデル（約103 MB）をダウンロードします。'
-            : 'caption から seed だけ変えた候補を作ります。選んだ候補の声をそのまま保存します。'
-        }
-      >
+      <Field label="候補" hint={hint()}>
         <div className="tray space-y-3">
           <div>
             <label htmlFor={`${mode}-text`} className="mb-1.5 block text-xs text-muted-foreground">
@@ -165,8 +171,13 @@ export function DesignProfile({
                 <CandidateRow
                   key={take.id}
                   take={take}
+                  playback={
+                    take.relativePath && playback?.relativePath === take.relativePath
+                      ? playback
+                      : null
+                  }
                   onUseSeed={sref ? () => setSeedText(String(take.seed)) : undefined}
-                  onPlay={onPlay}
+                  onPlay={onPlayCandidate}
                   onStatus={onStatus}
                   onCreated={onCreated}
                 />
@@ -181,13 +192,14 @@ export function DesignProfile({
 
 type RowProps = {
   take: Take
+  playback?: Playback | null
   onUseSeed?: () => void
-  onPlay: (url: string) => void
+  onPlay: (relativePath: string) => void
   onStatus: (status: ProfileStatus) => void
   onCreated: (id: string) => void
 }
 
-function CandidateRow({ take, onUseSeed, onPlay, onStatus, onCreated }: RowProps) {
+function CandidateRow({ take, playback, onUseSeed, onPlay, onStatus, onCreated }: RowProps) {
   const relativePath = take.relativePath
 
   return (
@@ -196,7 +208,7 @@ function CandidateRow({ take, onUseSeed, onPlay, onStatus, onCreated }: RowProps
         size="sm"
         aria-label={`候補 #${take.id} を再生`}
         disabled={!relativePath}
-        onClick={() => relativePath && onPlay(audioFileUrl(relativePath))}
+        onClick={() => relativePath && onPlay(relativePath)}
       />
       <span className="text-sm font-medium">#{take.id}</span>
       <span className="font-mono text-xs text-muted-foreground">seed {take.seed}</span>
@@ -220,6 +232,19 @@ function CandidateRow({ take, onUseSeed, onPlay, onStatus, onCreated }: RowProps
             onStatus={onStatus}
             onCreated={onCreated}
           />
+        </div>
+      )}
+      {playback && (
+        <div
+          role={playback.isError ? 'alert' : 'status'}
+          className={playback.isError ? 'w-full text-xs text-destructive' : 'text-xs'}
+        >
+          <span>{playback.message}</span>
+          {playback.wav && (
+            <a className="ml-2 underline" href={playback.wav} download={`voice-${take.seed}.wav`}>
+              WAVを保存
+            </a>
+          )}
         </div>
       )}
     </li>

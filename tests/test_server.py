@@ -321,6 +321,7 @@ def test_health_shape():
         "ok",
         "llm",
         "tts",
+        "sref",
         "stt",
         "curate",
         "mute",

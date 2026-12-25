@@ -57,6 +57,7 @@ export type PairvoiceHealth = {
   ok: boolean
   llm: ModelHealth
   tts: TtsHealth
+  sref?: ModelHealth
   mute: { active: boolean; reason: string | null; until: string | null }
   queue: { running: number; waiting: number }
   dropped_recent: number

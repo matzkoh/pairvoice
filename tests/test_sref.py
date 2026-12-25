@@ -83,6 +83,7 @@ def studio(tmp_path, monkeypatch, request):
 
 def test_preview_uses_voice_seed_independently_of_sampler_and_active_voice(studio):
     client, synth, _ = studio
+    assert client.get("/health").json()["sref"]["state"] == "unloaded"
     for seed in (0, 777):
         response = client.post(
             "/synthesize",
@@ -99,6 +100,7 @@ def test_preview_uses_voice_seed_independently_of_sampler_and_active_voice(studi
         assert call["with_summary"]
         np.testing.assert_array_equal(call["speaker"], np.full((1, 32, 768), seed))
     assert client.get("/profiles").json()["items"] == []
+    assert client.get("/health").json()["sref"]["state"] == "loaded"
 
 
 def test_save_retains_exact_voice_and_seed_without_changing_active_profile(studio, monkeypatch):

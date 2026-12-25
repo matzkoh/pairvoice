@@ -37,6 +37,7 @@ const GROUPS = [
 ] as const
 
 type Props = Omit<ComponentProps<typeof DesignProfile>, 'sref'> & {
+  onPlay: (url: string) => void
   voices: readonly ProfileItem[]
   srefAvailable: boolean
   foldJob: string | undefined
@@ -45,6 +46,7 @@ type Props = Omit<ComponentProps<typeof DesignProfile>, 'sref'> & {
 
 export function NewProfile({
   voices,
+  onPlay,
   srefAvailable,
   onStatus,
   onCreated,
@@ -107,7 +109,7 @@ export function NewProfile({
           <PickProfile
             anchorText={design.anchorText}
             pairvoiceDown={design.pairvoiceDown}
-            onPlay={design.onPlay}
+            onPlay={onPlay}
             onStatus={onStatus}
             onCreated={onCreated}
           />
@@ -117,7 +119,7 @@ export function NewProfile({
             voices={voices}
             anchorText={design.anchorText}
             pairvoiceDown={design.pairvoiceDown}
-            onPlay={design.onPlay}
+            onPlay={onPlay}
             onStatus={onStatus}
             onCreated={onCreated}
           />

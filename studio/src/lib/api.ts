@@ -165,10 +165,10 @@ export async function apiSend<T>(
   return unwrap<T>(await send(path, init), path, opts)
 }
 
-// 音声など JSON でも文字列でもない応答を扱う経路（レビュー画面の再生ボタン）専用。
+// 試聴やレビューの音声を取得する。
 // unwrap の text/JSON 分岐を通すと音声バイト列が壊れるため、成功時は blob() で返す。
 export async function apiGetBlob(path: string, opts?: ApiOptions): Promise<Blob> {
-  const res = await send(path)
+  const res = await send(path, { signal: opts?.signal })
   await ensureOk(res, path, opts)
   return res.blob()
 }

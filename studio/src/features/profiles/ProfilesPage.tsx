@@ -1,6 +1,6 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { useRef, useState } from 'react'
+import { useState } from 'react'
 
 import { ListDetail } from '@/components/ListDetail'
 import { PageHeader } from '@/components/PageHeader'
@@ -13,6 +13,7 @@ import { ProfileCard } from './ProfileCard'
 import { ProfileList } from './ProfileList'
 import { type ProfileStatus, profilesQueryOptions } from './queries'
 import { ToneEditor } from './ToneEditor'
+import { useProfilePlayer } from './useProfilePlayer'
 import { VoiceWorkbench } from './VoiceWorkbench'
 
 // URL の ?id= で開くプロファイルを選ぶ。'new' は作成フォーム。省くと使用中のものを開く
@@ -26,7 +27,7 @@ export function ProfilesPage() {
   const navigate = useNavigate({ from: '/profiles' })
   const [rawStatus, setStatus] = useState<ProfileStatus | null>(null)
   const status = useTransientStatus(rawStatus)
-  const audioRef = useRef<HTMLAudioElement>(null)
+  const { audioRef, playback, play, playCandidate, events } = useProfilePlayer()
 
   const activeItem = profiles.items.find((item) => item.id === profiles.active)
   // 消された ID や古いブックマークは、使用中（無ければ先頭）に落とす
@@ -44,14 +45,6 @@ export function ProfilesPage() {
     void navigate({ search: (prev) => ({ ...prev, fold: job }), replace: true })
   }
 
-  function play(url: string) {
-    const player = audioRef.current
-    if (!player) return
-    player.src = url
-    // autoplay 拒否など。読み込みの失敗は <audio> の onError で拾う
-    void player.play().catch(() => {})
-  }
-
   return (
     <>
       <ListDetail
@@ -59,7 +52,7 @@ export function ProfilesPage() {
           <PageHeader
             title="プロファイル"
             description="プロファイルは声（参照音声か、保存した声そのもの）と caption（話し方の指示）、要約の口調の組です。試聴しながら caption を直せます。切り替えは次の読み上げから効き、再起動は要りません。"
-            status={status}
+            status={status ?? (playback?.isError && !playback.relativePath ? playback : null)}
           />
         }
         list={
@@ -74,8 +67,11 @@ export function ProfilesPage() {
       >
         {selected === null ? (
           <NewProfile
+            playback={playback}
+            onPlayCandidate={playCandidate}
             voices={profiles.items}
             srefAvailable={steps !== undefined}
+            srefState={health?.sref?.state}
             // v5 のプロファイルの caption は話し方の指示なので、声の描写に流用しない。
             initialCaption={steps === undefined ? (activeItem?.caption ?? '') : ''}
             anchorText={health?.tts.anchor_text ?? ''}
@@ -118,12 +114,7 @@ export function ProfilesPage() {
           </div>
         )}
       </ListDetail>
-      <audio
-        ref={audioRef}
-        hidden
-        // 合成は成功しても、ファイルが消えていれば再生は無言で終わる。鳴らない理由を出す
-        onError={() => setStatus({ message: '音声を再生できませんでした', isError: true })}
-      />
+      <audio ref={audioRef} hidden {...events} />
       <PlayerBar audioRef={audioRef} />
     </>
   )

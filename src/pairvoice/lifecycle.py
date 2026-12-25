@@ -851,6 +851,7 @@ class Engine:
                 "sampler": self._tts_backend.resolve_sampler(),
                 "pdd_steps": PDD_STEPS.get(self.tts_model),
             },
+            "sref": self._describe(self._sref),
             "stt": self._describe(self._stt),
             "curate": self._describe(self._curate),
             "mute": mute_state.describe(),

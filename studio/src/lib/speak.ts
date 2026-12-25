@@ -21,9 +21,13 @@ export type SpeakBody = {
   unmuffle?: number
 }
 export type MixSource = { audio: string; weight: number } | { voice: string; weight: number }
+export function audioFilePath(relativePath: string) {
+  return `/audio?path=${encodeURIComponent(relativePath)}`
+}
+
 // 合成した音声（データの置き場所からの相対パス）を鳴らす URL
 export function audioFileUrl(relativePath: string) {
-  return apiUrl(`/audio?path=${encodeURIComponent(relativePath)}`)
+  return apiUrl(audioFilePath(relativePath))
 }
 
 // 音が返らなかった場合は必ず例外にして、成功の形だけを返す。見分け方を呼び出し側に
