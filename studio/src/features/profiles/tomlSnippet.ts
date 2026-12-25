@@ -1,4 +1,4 @@
-import { DEFAULTS, KNOBS, parseOptionalNumber, type SamplerValues } from './samplerKnobs'
+import { DEFAULTS, knobsFor, parseOptionalNumber, type SamplerValues } from './samplerKnobs'
 
 // config.toml に持ち帰らない項目。どちらもサンプラー設定ではなく、その1回の
 // 生成だけの指定である（固定してしまうと全ての読み上げが同じ seed・同じ長さになる）。
@@ -14,7 +14,7 @@ function format(value: number | string | boolean): string {
 // config.toml が膨れ、「意図して外した値だけを書く場所」という性質が薄れる。
 export function tomlSnippet(values: SamplerValues): string | null {
   const lines: string[] = []
-  for (const knob of KNOBS) {
+  for (const knob of knobsFor(values)) {
     if (NOT_PERSISTED.has(knob.key)) continue
     const value = values[knob.key]
     if (value === DEFAULTS[knob.key]) continue

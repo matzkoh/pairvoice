@@ -21,6 +21,7 @@ type Props = {
   profileId: string
   adoptedCaption: string
   sampler?: SamplerOverrides
+  pddSteps?: number
   pairvoiceDown: boolean
   onPlay: (url: string) => void
   onStatus: (status: ProfileStatus) => void
@@ -32,13 +33,15 @@ export function VoiceWorkbench({
   profileId,
   adoptedCaption,
   sampler,
+  pddSteps,
   pairvoiceDown,
   onPlay,
   onStatus,
 }: Props) {
   const [text, setText] = useState(DEFAULT_TEXT)
   const [caption, setCaption] = useState(adoptedCaption)
-  const [values, setValues] = useState(() => initialValues(sampler))
+  const [inputs, setInputs] = useState(() => initialValues(sampler))
+  const values = { ...inputs, pddSteps }
   const [count, setCount] = useState(1)
   const [errors, setErrors] = useState<string[]>([])
   const { takes, running, start, stop, retry, clear } = useTakes({
@@ -110,7 +113,7 @@ export function VoiceWorkbench({
           adoptedCaption={adoptedCaption}
           values={values}
           onKnobChange={(key: SamplerKey, value: KnobValue) =>
-            setValues((prev) => ({ ...prev, [key]: value }))
+            setInputs((prev) => ({ ...prev, [key]: value }))
           }
           errors={errors}
           count={count}

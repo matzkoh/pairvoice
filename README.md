@@ -64,7 +64,7 @@ pairvoice warmup
 `pairvoice install` は、常駐サーバーをログイン時に起きるよう登録し、要約の指示と読み辞書の雛形を置く。
 メニューバーにアイコンが出る。
 
-`pairvoice warmup` は、モデルをダウンロード（初回だけ、約 15GB）して読み込み、終わるまで待つ。
+`pairvoice warmup` は、モデルをダウンロード（初回だけ、約 14GB）して読み込み、終わるまで待つ。
 終わる前に来た Claude Code や Codex の返事は読み上げない。
 
 **3. 使うエージェントにプラグインを入れる**
@@ -90,12 +90,12 @@ Codex の新しいセッションで `/hooks` を開き、pairvoice の `UserPro
 ## 動作要件
 
 - macOS（Apple Silicon）
-- メモリ: 既定のモデル（要約 `gemma-4-e4b-it-8bit`、音声合成 `Irodori-TTS-v4.1-Small-8bit`）を両方載せると、常駐で約 9.5GB、生成中のピークで約 12GB を使う（48GB の機種で実測）。
+- メモリ: 既定のモデル（要約 `gemma-4-e4b-it-8bit`、音声合成 `Irodori-TTS-v5-Small-PDD-4step`）を両方載せると、MLX は常駐で約 11.1GB、短文の生成中に最大約 12.2GB を使う（48GB の機種で実測）。
   どちらも10分使わなければ自動で解放する。
   メモリが少ないときは、下の「設定」で要約のモデルを小さくできる
 - モデルは同梱しない。初回に Hugging Face から手元へダウンロードする。各モデルのライセンスはそれぞれの配布元に従う
   - 要約: [Gemma 4](https://huggingface.co/google/gemma-4-E4B-it)（[Gemma Terms of Use](https://ai.google.dev/gemma/terms)）
-  - 音声合成: [Irodori-TTS](https://huggingface.co/Aratako/Irodori-TTS-v4.1-Small)（MIT）
+  - 音声合成: [DeNA が蒸留した Irodori-TTS v5](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-4step) と [MLX 版の音声コーデック](https://huggingface.co/mlx-community/Irodori-TTS-v5-Small-fp16/tree/main/dacvae)（MIT）
 
 ## 読み上げた内容の扱い
 
@@ -164,7 +164,10 @@ API でも、`/speak`・`/llm`・`/narrate` に同じ `group` を渡せば同じ
 使用中の声とは別に、読み上げ1回ごとに声とスタイル（話し方）を選べる。
 
 - **声**（`voice`）: プロファイルの名前か ID。同じ名前が複数あれば、いちばん新しく作ったものが選ばれる
-- **スタイル**（`style`）: studio の「スタイル」画面で作る、caption とサンプラーの組の名前。プロファイルの caption の代わりに使う。変えられるのは速さ・テンション・抑揚の傾きまでで、声質（ささやき声など）は参照音声で決まるので、声質を変えたいときは `voice` で別のプロファイルを選ぶ
+- **スタイル**（`style`）: studio の「スタイル」画面で作る、caption とサンプラーの組の名前。プロファイルの caption の代わりに使う。v5 の caption は、声を新しく作るときは声質を、保存した声で読むときは速さや感情などの話し方を指定する
+
+v5 は文中のタグで演技を指定できる。たとえば `準備できました。[pause]<slow>始めましょう。</slow>` と書くと、間を置き、後半をゆっくり読む。
+タグの中は読み辞書で置き換えない。タグを含む文は `split_sentences = true` でも、タグの途中で切れないよう全文を一度に合成する。
 
 ```bash
 curl -s "$(pairvoice url)/api/speak" -H 'Content-Type: application/json' \
@@ -270,6 +273,17 @@ Claude Code からはプラグインの `config` スキルで頼める。
 | `[mute]` | `auto_microphone`（既定 true）、`auto_audio_output`（既定 true）、`audio_output_wait_seconds`（既定 5）、`microphone_ignore_processes` / `audio_output_ignore_processes`（自動ミュートで見ないプロセス名。マイクを切ったまま入っている通話など。名前は `GET /api/mute` の `processes` で分かる） |
 | `[playback]` | `volume`（既定 1.0）、`duck_volume`（ほかのアプリの音が鳴っている間の音量。既定 0.3）、`max_wait_seconds`（順番待ちがこれを超えたら捨てる。既定 60）、`spatial`（`"outside"` で頭の外で鳴らす、`"off"` でそのまま鳴らす。既定 `"outside"`）、`streaming`（合成しながら鳴らす。`false` で合成し終わってから鳴らす。既定 true） |
 | `[eval]` | `style = "casual"` で、`pairvoice eval` がです/ます調を違反にする（タメ口に育てるとき） |
+
+音声合成は DeNA の4ステップ版が既定。[2ステップ版](https://huggingface.co/dena-ai/Irodori-TTS-v5-Small-PDD-2step)を使うには、次のように書く。
+
+```toml
+[tts]
+model = "dena-ai/Irodori-TTS-v5-Small-PDD-2step"
+```
+
+どちらもステップ数は固定で、調整できるのは `duration_scale`（長さの倍率）、`seconds`（秒数を固定）、`rng_seed`（乱数の種）の3項目。
+旧版の `num_steps` や CFG の指定は残しておいても効かない。旧版の声は保存済みの参照音声から写すので、声質が少し変わることがある。
+従来の合成に戻すには `model = "mlx-community/Irodori-TTS-v4.1-Small-8bit"` を指定する。
 
 メモリが少ない機種では、要約のモデルを小さくすると要約側のピークが約 8GB から約 4.7GB に下がる。
 ただしコード識別子をそのまま読み上げやすく、既定のモデルより崩れやすい。

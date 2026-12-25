@@ -8,12 +8,15 @@ import os
 import tomllib
 import types
 import typing
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
 _log = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = Path("~/.config/pairvoice/config.toml")
+PDD_4STEP = "dena-ai/Irodori-TTS-v5-Small-PDD-4step"
+PDD_STEPS = {PDD_4STEP: 4, "dena-ai/Irodori-TTS-v5-Small-PDD-2step": 2}
 
 
 @dataclass(frozen=True)
@@ -37,6 +40,9 @@ def default_data_root() -> Path:
 @dataclass(frozen=True)
 class SamplerConfig:
     """mlx-audio の generate() に渡すサンプラー。
+
+    DeNA の PDD 版ではステップ数と誘導が学習時に決まる。sampler_values で
+    duration_scale、seconds、rng_seed だけを選び、以下の速度調整は従来版にだけ使う。
 
     None は「モデルの既定に任せる」を意味する（キーごと渡さない）。モデルの既定値を
     写さないのは、正本がモデルの config.json 側にあり、pairvoice に複製すると二重管理に
@@ -98,7 +104,7 @@ class ProfileConfig:
 
 @dataclass(frozen=True)
 class TTSConfig:
-    model: str = "mlx-community/Irodori-TTS-v4.1-Small-8bit"
+    model: str = PDD_4STEP
     idle_unload_seconds: int = 600
     load_timeout_seconds: int = 120
     output_dir: Path = field(default_factory=lambda: default_data_root() / "generations")
@@ -108,6 +114,21 @@ class TTSConfig:
     split_sentences: bool = False
     sampler: SamplerConfig = field(default_factory=SamplerConfig)
     profile: ProfileConfig = field(default_factory=ProfileConfig)
+
+    def sampler_values(self, override: Mapping[str, object] | None = None) -> dict[str, object]:
+        """設定の表示と合成で、モデルが実際に使う項目をそろえる。"""
+        merged = dataclasses.asdict(self.sampler)
+        if override:
+            merged.update(override)
+        if steps := PDD_STEPS.get(self.model):
+            # 保存済みスタイルや声の作成時の上書きでも、蒸留したステップ数と誘導は変えない。
+            return {
+                "num_steps": steps,
+                "duration_scale": merged["duration_scale"],
+                "seconds": merged["seconds"],
+                "rng_seed": merged["rng_seed"],
+            }
+        return merged
 
     @property
     def data_root(self) -> Path:

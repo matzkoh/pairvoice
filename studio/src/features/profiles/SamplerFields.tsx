@@ -4,7 +4,7 @@ import { selectClass } from '@/components/selectClass'
 import { Input } from '@/components/ui/input'
 
 import {
-  KNOBS,
+  knobsFor,
   type Knob,
   type KnobValue,
   type SamplerKey,
@@ -92,24 +92,32 @@ function KnobField({ knob, values, onChange, disabled }: { knob: Knob } & Props)
 }
 
 export function SamplerFields(props: Props) {
-  const sampling = KNOBS.filter((knob) => knob.group === 'sampling')
-  const advanced = KNOBS.filter((knob) => knob.group === 'advanced')
+  const knobs = knobsFor(props.values)
+  const sampling = knobs.filter((knob) => knob.group === 'sampling')
+  const advanced = knobs.filter((knob) => knob.group === 'advanced')
   return (
     <div className="space-y-3">
+      {props.values.pddSteps !== undefined && (
+        <p className="text-xs text-muted-foreground">
+          PDD は {props.values.pddSteps} ステップ固定です。
+        </p>
+      )}
       <div className="grid grid-cols-2 gap-x-4 gap-y-3">
         {sampling.map((knob) => (
           <KnobField key={knob.key} knob={knob} {...props} />
         ))}
       </div>
       {/* 効き方が分かりにくい項目は畳んでおく。既定のままで困らない */}
-      <details>
-        <summary className="text-xs text-muted-foreground">Advanced</summary>
-        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
-          {advanced.map((knob) => (
-            <KnobField key={knob.key} knob={knob} {...props} />
-          ))}
-        </div>
-      </details>
+      {advanced.length > 0 && (
+        <details>
+          <summary className="text-xs text-muted-foreground">Advanced</summary>
+          <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-3">
+            {advanced.map((knob) => (
+              <KnobField key={knob.key} knob={knob} {...props} />
+            ))}
+          </div>
+        </details>
+      )}
     </div>
   )
 }

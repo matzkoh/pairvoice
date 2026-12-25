@@ -131,3 +131,26 @@ it('ほかのスタイルと同じ名前では保存できない', () => {
   expect(screen.getByText('同じ名前のスタイルがあります')).toBeTruthy()
   expect(screen.getByRole('button', { name: '保存' })).toHaveProperty('disabled', true)
 })
+
+it('PDD では従来のステップ数と CFG は試聴に使わず、保存しても消さない', async () => {
+  const original = { num_steps: 80, cfg_scale_text: 3, duration_scale: 1.2 }
+  const style = { ...WHISPER, sampler: original }
+  renderEditor({ style, styles: [style], baseSampler: { num_steps: 4 }, pddSteps: 4 })
+  expect(screen.queryByLabelText('Num Steps')).toBeNull()
+  expect(screen.queryByLabelText('CFG Scale Text')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /試聴/ }))
+  await waitFor(() => expect(BASE.onPlay).toHaveBeenCalled())
+  expect(apiSend).toHaveBeenCalledWith(
+    '/synthesize',
+    'POST',
+    expect.objectContaining({
+      sampler: { duration_scale: 1.2 },
+    }),
+  )
+  fireEvent.change(screen.getByLabelText('Duration Scale'), { target: { value: '1' } })
+  fireEvent.click(screen.getByRole('button', { name: '保存' }))
+  await waitFor(() => expect(BASE.onSaved).toHaveBeenCalled())
+  expect(putBody()).toEqual({
+    items: [{ ...style, sampler: { num_steps: 80, cfg_scale_text: 3 } }],
+  })
+})

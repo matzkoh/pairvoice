@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Protocol
 import numpy as np
 
 from . import curate, fold, generations, launchd, spatial
-from .config import Config, config_is_stale, load_config
+from .config import PDD_STEPS, Config, config_is_stale, load_config
 from .curate import Analysis, Outcome
 from .player import Player
 
@@ -827,6 +827,7 @@ class Engine:
                 # caption と同じ理由。studio のプレイグラウンドが「いま渡している値」を
                 # 初期値にするために要る。既定は studio 側の表も持つ
                 "sampler": self._tts_backend.resolve_sampler(),
+                "pdd_steps": PDD_STEPS.get(self.tts_model),
             },
             "stt": self._describe(self._stt),
             "curate": self._describe(self._curate),

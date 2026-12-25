@@ -29,6 +29,7 @@ type Props = {
   profiles: ProfilesResponse
   // pairvoice がいま渡しているサンプラー。スタイルはこれと違う値の項目だけを持つ
   baseSampler?: SamplerOverrides
+  pddSteps?: number
   pairvoiceDown: boolean
   onPlay: (url: string) => void
   onStatus: (status: ProfileStatus) => void
@@ -41,6 +42,7 @@ export function StyleEditor({
   styles,
   profiles,
   baseSampler,
+  pddSteps,
   pairvoiceDown,
   onPlay,
   onStatus,
@@ -55,7 +57,8 @@ export function StyleEditor({
     style ? style.caption === null : true,
   )
   const [caption, setCaption] = useState(style?.caption ?? '')
-  const [values, setValues] = useState(() => styleValues(baseSampler, style?.sampler ?? {}))
+  const [inputs, setInputs] = useState(() => styleValues(baseSampler, style?.sampler ?? {}))
+  const values = { ...inputs, pddSteps }
   const [voice, setVoice] = useState(profiles.active ?? profiles.items[0]?.id ?? '')
   const [text, setText] = useState(DEFAULT_TEXT)
   const [errors, setErrors] = useState<string[]>([])
@@ -105,7 +108,7 @@ export function StyleEditor({
 
   function save() {
     if (!canSave) return
-    const { sampler, errors: parseErrors } = samplerDiff(values, baseSampler)
+    const { sampler, errors: parseErrors } = samplerDiff(values, baseSampler, style?.sampler)
     setErrors(parseErrors)
     if (parseErrors.length > 0) return
     const saved: StyleData = {
@@ -175,8 +178,7 @@ export function StyleEditor({
             />
             <p className="mt-1 text-xs text-muted-foreground">
               プロファイルの caption
-              の代わりに使います。よく効くのは「ゆっくり」「早口に」のような速さと、テンションの指示です。変えられるのは速さ・テンション・抑揚の傾きまでで、ささやき声のような声質は参照音声で決まるので変わりません。声質を変えたいときは
-              voice で別のプロファイルを選んでください。
+              に代えて、話す速さや感情、抑揚を指定します。声を変えたいときは別のプロファイルを選んでください。
             </p>
           </div>
           <details open={Object.keys(style?.sampler ?? {}).length > 0}>
@@ -186,7 +188,7 @@ export function StyleEditor({
             <div className="mt-3">
               <SamplerFields
                 values={values}
-                onChange={(key, value) => setValues((prev) => ({ ...prev, [key]: value }))}
+                onChange={(key, value) => setInputs((prev) => ({ ...prev, [key]: value }))}
                 disabled={saving}
               />
             </div>

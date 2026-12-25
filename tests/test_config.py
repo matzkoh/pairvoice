@@ -21,7 +21,7 @@ def test_defaults_when_file_missing(tmp_path):
     assert config.port == 17495
     assert config.llm.model == "mlx-community/gemma-4-e4b-it-8bit"
     assert config.llm.max_tokens == 128
-    assert config.tts.model == "mlx-community/Irodori-TTS-v4.1-Small-8bit"
+    assert config.tts.model == "dena-ai/Irodori-TTS-v5-Small-PDD-4step"
     # サンプラーは Sway Sampling の3項目以外 None（モデル既定に任せる）。値の一覧は
     # test_sampler_defaults_to_none_except_sway_sampling で見る
     assert config.tts.sampler.cfg_guidance_mode is None

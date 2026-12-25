@@ -1,8 +1,11 @@
+from types import SimpleNamespace
+
 import mlx.core as mx
 import numpy as np
 import pytest
 from mlx_audio.codec.models.dacvae.codec import DACVAE, DACVAEConfig
 from mlx_audio.tts.models.irodori_tts import irodori_tts
+from mlx_audio.tts.models.irodori_tts.v5 import IrodoriDiTV5
 
 from pairvoice import speedups
 
@@ -71,6 +74,13 @@ def test_find_silence_point_matches_mlx_audio(voiced):
     latent = _latent_with_silent_tail(120, voiced)
 
     assert speedups.find_silence_point(latent) == ORIGINAL_SILENCE_POINT(latent)
+
+
+def test_find_silence_point_respects_v5_mean_threshold():
+    latent = mx.full((30, 6), 0.06)
+    expected = ORIGINAL_SILENCE_POINT(latent, mean_threshold=0.04)
+    assert expected != ORIGINAL_SILENCE_POINT(latent)
+    assert speedups.find_silence_point(latent, mean_threshold=0.04) == expected
 
 
 def test_find_silence_point_checks_windows_near_the_threshold_with_the_original_formula():
@@ -143,19 +153,32 @@ def test_streaming_hands_over_the_same_wave_chunk_by_chunk(installed):
     np.testing.assert_array_equal(np.concatenate([wave for wave, _ in pieces]), whole)
 
 
-def test_streaming_stops_where_generate_cuts_the_silence(installed):
+@pytest.mark.parametrize("v5", [False, True], ids=["v4", "v5"])
+def test_streaming_stops_where_generate_cuts_the_silence(installed, v5):
     model, dac = installed
+    if v5:
+        model.model = SimpleNamespace(
+            encode_conditions=IrodoriDiTV5.encode_conditions,
+            encode_speaker=IrodoriDiTV5.encode_speaker,
+        )
     latent = _latent_with_silent_tail(130, 70)
     encoded = mx.transpose(latent[None], (0, 2, 1))
-    speedups.install(model)
+    before = np.asarray(dac.decode(encoded, chunk_size=50))[0, :, 0]
     kept = ORIGINAL_SILENCE_POINT(latent) * dac.hop_length
+
+    assert speedups.install(model)
+    if v5:
+        assert model.model.encode_conditions is IrodoriDiTV5.encode_conditions
+        assert model.model.encode_speaker is IrodoriDiTV5.encode_speaker
 
     pieces, whole = _streamed(model, dac, encoded)
 
     streamed = np.concatenate([wave for wave, _ in pieces])
+    assert len(pieces) == 2
     assert len(streamed) == kept
     assert pieces[-1][1] == 0
     np.testing.assert_array_equal(streamed, whole[:kept])
+    np.testing.assert_allclose(streamed, before[:kept], atol=1e-5)
 
 
 def test_streaming_a_single_chunk_hands_over_everything_at_once(installed):
@@ -352,8 +375,6 @@ def test_caption_cache_follows_tokens_and_mask():
 
 
 def test_voice_keys_follow_speaker_and_caption_independently():
-    from types import SimpleNamespace
-
     calls = []
 
     def build(text, speaker, caption):

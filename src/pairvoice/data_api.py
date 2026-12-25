@@ -630,7 +630,7 @@ class DesignProfileBody(BaseModel):
     rng_seed: int | None = Field(
         default=None,
         description="乱数の種。同じ caption・文・種なら同じ声になる。"
-        "省くと config.toml の値（無ければ毎回違う声）",
+        "省くと config.toml の値（無ければ 0）",
     )
 
 
@@ -852,7 +852,7 @@ def data_router(
     def test_dict(body: DictTestBody) -> DictTestResponse:
         """合成の直前と同じ置き換えを、渡した行でかける。"""
         rows = [(row.source, row.target) for row in body.rows if row.source]
-        return DictTestResponse(result=reading.apply_dict(body.text, rows))
+        return DictTestResponse(result=reading.apply_dict(body.text, rows, model=tts_model()))
 
     # ---- スタイル ----
 

@@ -75,6 +75,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as scratch:
         tts = dataclasses.replace(config.tts, output_dir=Path(scratch) / "generations")
         backend = MlxAudioBackend(tts, data_dir=Path(scratch))
+        if not backend.is_downloaded():
+            backend.download()
         backend.load()
 
         def mean_tokens(samples: np.ndarray) -> np.ndarray:

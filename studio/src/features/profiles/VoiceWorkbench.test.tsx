@@ -71,6 +71,39 @@ it('pairvoice が止まっていれば生成できず、理由を出す', () => 
   expect(screen.getByText(/pairvoice が止まっている/)).toBeTruthy()
 })
 
+it.each([2, 4])(
+  'PDD %i段では変更できる項目だけを表示・送信し、固定値を TOML に含めない',
+  async (steps) => {
+    const sampler = { num_steps: steps }
+    renderWorkbench({ sampler, pddSteps: steps })
+    expect(screen.getByText(`PDD は ${steps} ステップ固定です。`)).toBeTruthy()
+    expect(screen.queryByText('絵文字で演技を指示')).toBeNull()
+    expect(screen.queryByLabelText('Num Steps')).toBeNull()
+    expect(screen.queryByLabelText('CFG Scale Text')).toBeNull()
+    expect(screen.queryByText('Advanced')).toBeNull()
+    expect(screen.getByLabelText('Duration Scale')).toBeTruthy()
+    fireEvent.change(screen.getByLabelText('Seconds'), { target: { value: '3.5' } })
+    fireEvent.change(screen.getByLabelText('Seed'), { target: { value: '7' } })
+    await generate()
+    expect(apiSend).toHaveBeenCalledWith(
+      '/synthesize',
+      'POST',
+      expect.objectContaining({ sampler: { duration_scale: 1, seconds: 3.5, rng_seed: 7 } }),
+    )
+    expect(
+      await screen.findByRole('button', { name: 'サンプラーを TOML でコピー' }),
+    ).toHaveProperty('disabled', true)
+  },
+)
+
+it('v4 のステップ数を 4 にしても絵文字と CFG を使える', () => {
+  const sampler = { num_steps: 4 }
+  renderWorkbench({ sampler })
+  expect(screen.getByText('絵文字で演技を指示')).toBeTruthy()
+  expect(screen.getByLabelText('Num Steps')).toHaveProperty('value', '4')
+  expect(screen.getByLabelText('CFG Scale Text')).toBeTruthy()
+})
+
 it('入力欄の caption を、開いているプロファイルの声で試聴し、プロファイルは書かない', async () => {
   renderWorkbench()
   fireEvent.change(caption(), { target: { value: '声B' } })

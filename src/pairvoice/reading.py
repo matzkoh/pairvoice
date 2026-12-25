@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
+import re
+from functools import cache
 from pathlib import Path
 
+from .config import PDD_STEPS
 from .files import atomic_write
 
 DICT_FILENAME = "dict.tsv"
@@ -41,7 +44,23 @@ def load_dict(path: Path) -> list[tuple[str, str]]:
     return rows
 
 
-def apply_dict(text: str, rows: list[tuple[str, str]]) -> str:
+@cache
+def _tags() -> re.Pattern[str]:
+    # v5 と同じ区切りを使い、split の結果にタグ自体も残す。
+    from mlx_audio.tts.models.irodori_tts.text import ANNOTATION_TAG_PATTERN
+
+    return re.compile(f"({ANNOTATION_TAG_PATTERN.pattern})")
+
+
+def has_tags(text: str, model: str) -> bool:
+    return model in PDD_STEPS and _tags().search(text) is not None
+
+
+def apply_dict(text: str, rows: list[tuple[str, str]], *, model: str = "") -> str:
+    if has_tags(text, model):
+        # [pause] や <slow> の中は読まない。タグを挟んだ本文だけを置き換える。
+        parts = _tags().split(text)
+        return "".join(part if i % 2 else apply_dict(part, rows) for i, part in enumerate(parts))
     for source, target in rows:
         text = text.replace(source, target)
     return text

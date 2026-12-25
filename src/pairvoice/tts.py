@@ -22,8 +22,8 @@ SamplerConfig の既定 → モデル既定の順で決まる。None は「モ�
 
 声の個体は、参照音声から作る話者の表現（speaker_state、約6トークン/秒 × 768次元）で
 決まる。studio の「2択で絞り込む」と「混ぜる」は、いくつかのもとの声の表現を重みで混ぜた声を
-合成し（mix）、もとの声どうしの位置関係を話者ベクトル（表現の時間平均）で測る。表現を差し込む
-公開の口は mlx-audio に無いので、encode_conditions_full を包んで差し替える。
+合成し（mix）、もとの声どうしの位置関係を話者ベクトル（表現の時間平均）で測る。
+v5 PDD では話者の表現を合成の条件に直接渡し、従来版では encode_conditions_full を包んで差し替える。
 プロファイルの声も、参照音声から作った表現を取っておいて同じ口から差し込む（参照音声の
 符号化を合成のたびにやり直さない）。
 
@@ -54,7 +54,7 @@ import numpy as np
 
 from . import hub, speedups
 from .checker import split_sentences
-from .config import TTSConfig
+from .config import PDD_STEPS, TTSConfig
 from .postprocess import StreamCut, cut_lead, level_gain_db, normalize, trim
 from .profiles import (
     PROFILES_DIRNAME,
@@ -64,11 +64,15 @@ from .profiles import (
     ProfileRejected,
     ProfileStore,
 )
-from .reading import DICT_FILENAME, apply_dict, load_dict
+from .reading import DICT_FILENAME, apply_dict, has_tags, load_dict
 from .styles import STYLES_FILENAME, StyleStore
 from .wav import band_limited, concat_wavs, read_mono, write_mono
 
 DEFAULT_SAMPLE_RATE = 48000
+# DeNA の重みにはコーデックが含まれない。v5 の MLX 変換から同じ DACVAE だけを取る。
+_PDD_FILES = ("model.safetensors", "tokenizer/tokenizer.json", "tokenizer/tokenizer_config.json")
+_CODEC_REPO = "mlx-community/Irodori-TTS-v5-Small-fp16"
+_CODEC_FILES = ("dacvae/config.json", "dacvae/model.safetensors")
 CAPTION_FILENAME = "caption.txt"
 # bootstrap で caption から声を作るときに読ませる文。クローンの元になるので、
 # 平叙・疑問・呼びかけを混ぜて約10秒にしてある
@@ -206,6 +210,12 @@ class MlxAudioBackend:
     def __init__(self, config: TTSConfig, data_dir: Path | None = None) -> None:
         self._config = config
         self.model = config.model
+        self._pdd_steps = PDD_STEPS.get(self.model)
+        self._downloads = (
+            ((self.model, _PDD_FILES), (_CODEC_REPO, _CODEC_FILES))
+            if self._pdd_steps is not None
+            else ((self.model, ()),)
+        )
         self._data_dir = data_dir or config.data_root
         self._profiles = ProfileStore(self._data_dir / PROFILES_DIRNAME)
         self._styles = StyleStore(self._data_dir / STYLES_FILENAME)
@@ -251,15 +261,8 @@ class MlxAudioBackend:
         return self._config.profile.caption, "config"
 
     def resolve_sampler(self, override: Mapping[str, object] | None = None) -> dict[str, object]:
-        """generate() に渡すサンプラーを決める（config → 上書きの2段）。
-
-        None は「モデル既定に任せる」なのでキーごと落とす。項目ごとの配線を持たないので、
-        SamplerConfig に1行足せば config.toml と /synthesize の両方に効く。
-        """
-        merged: dict[str, object] = dict(dataclasses.asdict(self._config.sampler))
-        if override:
-            merged.update(override)
-        return {k: v for k, v in merged.items() if v is not None}
+        """None はモデルの既定に任せるので、generate() に渡さない。"""
+        return {k: v for k, v in self._config.sampler_values(override).items() if v is not None}
 
     def describe_profile(self) -> dict[str, str] | None:
         profile = self._profiles.active()
@@ -285,12 +288,22 @@ class MlxAudioBackend:
         return int(getattr(self._loaded, "sample_rate", DEFAULT_SAMPLE_RATE))
 
     def is_downloaded(self) -> bool:
-        return hub.is_downloaded(self.model)
+        return all(hub.cached_path(repo, files) is not None for repo, files in self._downloads)
 
     def download(self) -> None:
-        hub.download(self.model)
+        for repo, files in self._downloads:
+            if hub.cached_path(repo, files) is None:
+                hub.download(repo, files)
 
     def _load_model(self):
+        if self._pdd_steps is not None:
+            from .pdd import load
+
+            path, codec = (hub.cached_path(repo, files) for repo, files in self._downloads)
+            if path is None or codec is None:
+                raise RuntimeError("Irodori-TTS の重みか音声コーデックが見つかりません")
+            return load(path, codec, self._pdd_steps)
+
         from mlx_audio.tts.utils import load_model
 
         # 注釈は Path だが、Hugging Face のリポジトリ名の文字列も受け付ける（中で解決する）
@@ -304,7 +317,10 @@ class MlxAudioBackend:
             _log.warning(
                 "合成を速める差し替えを入れられませんでした（mlx-audio の中身が想定と違う）"
             )
-        self._install_speaker_injection()
+        if self._pdd_steps is not None:
+            self._speaker_injection_ready = True
+        else:
+            self._install_speaker_injection()
 
     def unload(self) -> None:
         self._loaded = None
@@ -417,6 +433,8 @@ class MlxAudioBackend:
         from mlx_audio.tts.models.irodori_tts.model import patch_sequence_with_mask
 
         model = self._require_loaded()
+        if self._pdd_steps is not None:
+            return model.encode_reference(waveform)
         latent, mask = model._encode_ref_audios([waveform])
         dit = model.model
         latent_p, mask_p = patch_sequence_with_mask(latent, mask, dit.cfg.speaker_patch_size)
@@ -581,7 +599,9 @@ class MlxAudioBackend:
             voice, sampler={**voice.sampler, "duration_scale": scale * NON_FINAL_DURATION_SCALE}
         )
         read = self._read(text)
-        sentences = split_sentences(read) if self._config.split_sentences else [read]
+        # 句点の後の閉じタグを次の文に送ると、演技の範囲が壊れる。
+        split = self._config.split_sentences and not has_tags(read, self.model)
+        sentences = split_sentences(read) if split else [read]
         *leading, last = sentences or [text]
         for sentence in leading:
             yield self._save(*self._generate(sentence, shortened))
@@ -603,7 +623,7 @@ class MlxAudioBackend:
         )
 
     def _read(self, text: str) -> str:
-        return apply_dict(text, load_dict(self._data_dir / DICT_FILENAME))
+        return apply_dict(text, load_dict(self._data_dir / DICT_FILENAME), model=self.model)
 
     def _voice(
         self,
@@ -690,9 +710,13 @@ class MlxAudioBackend:
                 return None
             return _Live(emit, gain, self.sample_rate, lead=lead)
 
-        live = listener(lead=True)
-        samples, sample_rate, peak = self._generate_raw(LEAD_TEXT + text, voice, live)
-        body = cut_lead(samples, sample_rate)
+        # v5 PDD は前置きなしで文頭が合った（3声×5文×2 seed で 30/30、前置きあり 29/30）。
+        lead = self._pdd_steps is None
+        live = listener(lead=lead)
+        samples, sample_rate, peak = self._generate_raw(
+            LEAD_TEXT + text if lead else text, voice, live
+        )
+        body = cut_lead(samples, sample_rate) if lead else samples
         if body is None and live is not None and live.cut is not None:
             # 鳴らし始めた後で、全体を見ると前置きを切れなかった（後からずっと大きい音が来た）。
             # 作り直すと鳴らした音と別の読み上げが残るので、鳴らし始めに切った位置から後ろを使う
@@ -719,18 +743,22 @@ class MlxAudioBackend:
     ) -> tuple[np.ndarray, int, float | None]:
         """sink があれば、返す波形と同じものを、解けた順に sink にも渡す。"""
         model = self._require_loaded()
-        speaking = nullcontext() if voice.speaker is None else self._speaking_as(voice.speaker)
+        speaking = nullcontext()
+        if self._pdd_steps is not None:
+            conditions = {"speaker": voice.speaker}
+            # 秒数を指定すると最後のフレームの途中で切る。解いた波形をそのまま流せない。
+            if "seconds" in voice.sampler:
+                sink = None
+        else:
+            conditions = {
+                "ref_audio": str(voice.ref_audio) if voice.ref_audio is not None else None
+            }
+            if voice.speaker is not None:
+                speaking = self._speaking_as(voice.speaker)
         listening = nullcontext() if sink is None else speedups.streaming(model, sink)
         with speaking, listening:
             results = list(
-                model.generate(
-                    text,
-                    ref_audio=str(voice.ref_audio) if voice.ref_audio is not None else None,
-                    caption=voice.caption,
-                    # サンプラーの解決は resolve_sampler() の1箇所に閉じる。項目を増やす
-                    # ときに、ここへの配線を忘れて黙って効かないという事故を防ぐ
-                    **voice.sampler,
-                )
+                model.generate(text, caption=voice.caption, **conditions, **voice.sampler)
             )
         if not results:
             raise RuntimeError("tts backend produced no audio")

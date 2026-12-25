@@ -169,7 +169,7 @@ def install(
     print("  /plugin marketplace add matzkoh/pairvoice")
     print("  /plugin install pairvoice@pairvoice")
     print(
-        "モデル（約 15GB）は `pairvoice warmup` で先にダウンロードしておく。終わるまでの返事は読み上げない"
+        "モデル（既定で約 14GB）は `pairvoice warmup` で先にダウンロードしておく。終わるまでの返事は読み上げない"
     )
     return 0
 

@@ -1,13 +1,17 @@
-"""Irodori-TTS の合成を、出す音を変えずに速める差し替え。mlx-audio 0.6.8 の中身に合わせてある。
+"""Irodori-TTS の合成を、出す音を変えずに速める差し替え。mlx-audio 0.6.13 の中身に合わせてある。
 
-音の中身を決める DiT（拡散モデルのサンプラー）の式は変えない。速めるのは、同じ計算を
-省くか、同じ式を速い形で計算し直すところだけ:
+音の中身を決める DiT（拡散モデルのサンプラー）の式は変えない。
+
+v4 系の DiT では、次の計算を減らす。
 
 - 条件の符号化（encode_conditions_full）: 1回の生成の中で、継続時間の予測とサンプラーが
   同じ入力で2回呼ぶので、2回目は1回目の結果を返す
 - 同じ話し方の caption と同じ話者のキー、RF サンプラーの時刻ごとの AdaLN 係数を使い回す
 - 拡散ブロックの MLP の出力重みは、float32 への型変換を読み込み時に1回だけ行う
 - サンプラーの注意: 重みが0になるテキストの詰め物のキーを、値が変わらない単位で除く
+
+v4 系と v5 で共通の処理も速める。
+
 - 無音の位置探し（_find_silence_point）: 窓ごとに GPU と同期していたのを、numpy でまとめて
   測ってから、しきい値に近い窓だけ元の式で確かめる
 - DACVAE のエンコードでも、重み正規化と snake 活性化にデコーダーと同じ最適化を使う
@@ -52,17 +56,21 @@ def install(model) -> bool:
 
     dit = getattr(model, "model", None)
     dac = getattr(model, "dacvae", None)
-    if dit is None or dac is None or not hasattr(dit, "encode_conditions_full"):
+    if not isinstance(getattr(dac, "decoder", None), codec.Decoder):
         return False
-    if not hasattr(irodori_tts, "_find_silence_point") or not hasattr(dac, "_decode_chunked"):
+    if not hasattr(irodori_tts, "_find_silence_point") or not hasattr(dac, "_decode_frames"):
         return False
 
-    _reuse_caption(dit)
-    _reuse_voice_keys(dit)
-    _prepare_diffusion_blocks(dit)
-    _reuse_second_call(dit)
-    _trim_text_padding(dit)
-    # 同じ答えを返す関数なので、型の見た目が違うだけ
+    if hasattr(dit, "encode_conditions_full"):
+        _reuse_caption(dit)
+        _reuse_voice_keys(dit)
+        _prepare_diffusion_blocks(dit)
+        _reuse_second_call(dit)
+        _trim_text_padding(dit)
+    elif not (hasattr(dit, "encode_conditions") and hasattr(dit, "encode_speaker")):
+        return False
+
+    # 同じ引数と戻り値でも、ty は関数そのものの差し替えを認めない
     irodori_tts._find_silence_point = find_silence_point  # ty: ignore[invalid-assignment]
     _speed_up_encoder(dac.encoder, codec)
     _speed_up_decoder(dac.decoder, codec)
@@ -385,14 +393,17 @@ def _text_trim_is_exact(dit, *, caption: bool = False) -> bool:
 
 
 def find_silence_point(
-    latent: mx.array, window_size: int = SILENCE_WINDOW, std_threshold: float = SILENCE_STD
+    latent: mx.array,
+    window_size: int = SILENCE_WINDOW,
+    std_threshold: float = SILENCE_STD,
+    mean_threshold: float = SILENCE_MEAN,
 ) -> int:
     """mlx-audio の _find_silence_point と同じ答えを返す。
 
     元は窓ごとに float() で GPU と同期するので、長い文で数十ミリ秒かかる。全部の窓を numpy で
     まとめて測り、明らかに外れる窓は飛ばし、残りだけを元と同じ式（MLX の float32）で順に確かめる。
     """
-    maybe, _ = _silence_masks(latent, window_size, std_threshold)
+    maybe, _ = _silence_masks(latent, window_size, std_threshold, mean_threshold)
     candidates = np.flatnonzero(maybe)
     if candidates.size:
         padded = mx.concatenate(
@@ -400,7 +411,7 @@ def find_silence_point(
         )
         for i in candidates:
             window = padded[i : i + window_size]
-            if float(window.std()) < std_threshold and abs(float(window.mean())) < SILENCE_MEAN:
+            if float(window.std()) < std_threshold and abs(float(window.mean())) < mean_threshold:
                 return int(i)
     return int(latent.shape[0])
 
@@ -409,7 +420,7 @@ def silence_upper_bound(latent: mx.array) -> int | None:
     """find_silence_point の答え以上であることが確かな位置。None は「generate() は切り捨てない
     かもしれない」で、そのときは全部を解く。答えそのものは generate() が後で求める。
     """
-    maybe, sure = _silence_masks(latent, SILENCE_WINDOW, SILENCE_STD)
+    maybe, sure = _silence_masks(latent, SILENCE_WINDOW, SILENCE_STD, SILENCE_MEAN)
     # 先頭の窓が無音なら generate() は切り捨てずに全部を使う
     if maybe[:1].any() or not sure.any():
         return None
@@ -417,7 +428,7 @@ def silence_upper_bound(latent: mx.array) -> int | None:
 
 
 def _silence_masks(
-    latent: mx.array, window_size: int, std_threshold: float
+    latent: mx.array, window_size: int, std_threshold: float, mean_threshold: float
 ) -> tuple[np.ndarray, np.ndarray]:
     """各位置から始まる窓が、無音かもしれないか（maybe）と、確かに無音か（sure）。
 
@@ -435,8 +446,8 @@ def _silence_masks(
     mean_sq = (squares[ends] - squares[:frames]) / count
     std = np.sqrt(np.maximum(mean_sq - mean * mean, 0.0))
     abs_mean = np.abs(mean)
-    maybe = (std < std_threshold + _SILENCE_MARGIN) & (abs_mean < SILENCE_MEAN + _SILENCE_MARGIN)
-    sure = (std < std_threshold - _SILENCE_MARGIN) & (abs_mean < SILENCE_MEAN - _SILENCE_MARGIN)
+    maybe = (std < std_threshold + _SILENCE_MARGIN) & (abs_mean < mean_threshold + _SILENCE_MARGIN)
+    sure = (std < std_threshold - _SILENCE_MARGIN) & (abs_mean < mean_threshold - _SILENCE_MARGIN)
     return maybe, sure
 
 
@@ -596,10 +607,7 @@ def _decode_chunked(self, encoded_frames: mx.array, chunk_size: int, overlap: in
     start = 0
     while True:
         end = min(start + chunk_size, total_frames)
-        emb = self.quantizer_out_proj(encoded_frames[:, start:end, :])
-        out = self.decoder(emb)
-        out = self.decoder.snake_out(out)
-        out = mx.tanh(self.decoder.conv_out(out))
+        out = self._decode_frames(encoded_frames[:, start:end, :])
         mx.eval(out)
         start = end - overlap
         last = end >= total_frames or start >= stop

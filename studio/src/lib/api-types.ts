@@ -47,6 +47,7 @@ export type SamplerOverrides = {
 // profile は使用中のプロファイル。まだ一度も合成していない（bootstrap 前）なら null
 export type TtsHealth = ModelHealth & {
   sampler?: SamplerOverrides
+  pdd_steps?: number | null
   profile?: { id: string; name: string; source: ProfileSource } | null
   // プロファイル作成で候補に読ませる文（既定の声を自動で作るときと同じ）
   anchor_text?: string

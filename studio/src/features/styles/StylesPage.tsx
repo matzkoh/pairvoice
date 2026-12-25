@@ -85,6 +85,7 @@ export function StylesPage() {
           styles={data.items}
           profiles={profiles}
           baseSampler={health?.tts.sampler}
+          pddSteps={health?.tts.pdd_steps ?? undefined}
           pairvoiceDown={health === null}
           onPlay={play}
           onStatus={setStatus}

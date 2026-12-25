@@ -9,12 +9,11 @@ export type SamplerKey = keyof SamplerOverrides
 // 生文字列で持つのは「0.」のような途中の状態を数に丸めずに扱うためで、空文字は
 // 「未指定（モデル既定に任せる）」を表す。
 export type KnobValue = number | string | boolean
-export type SamplerValues = Record<SamplerKey, KnobValue>
+export type SamplerValues = Record<SamplerKey, KnobValue> & { pddSteps?: number }
 
 // hint は本家のパラメータガイドの要約。絵文字の英語名を title に入れているのと同じ
 // 理由で、キー名だけでは何が起きるか読めない項目に説明を添える。
-// 出典は Aratako/Irodori-TTS の v3 タグの docs/parameters.md（main は v4-Small 向け。
-// この17項目の記述自体は両者で一字一句同じだが、使っているモデルに合う版を引く）。
+// v4 の項目は Aratako/Irodori-TTS の docs/parameters.md に従う。
 type Common = { key: SamplerKey; label: string; hint: string; group: 'sampling' | 'advanced' }
 
 export type Knob =
@@ -23,7 +22,7 @@ export type Knob =
   | (Common & { kind: 'bool'; init: boolean })
   | (Common & { kind: 'optionalNumber'; placeholder: string })
 
-// 既定値は pairvoice が config.toml なしで渡す値に従う。ほとんどはモデルの config.json の
+// v4 の既定値は pairvoice が config.toml なしで渡す値に従う。ほとんどはモデルの config.json の
 // 値（mlx-audio の SamplerConfig のクラス既定と一致）で、Num Steps・Time Schedule・CFG Min t
 // だけは pairvoice の SamplerConfig が速さのために外した値（10 段の Sway Sampling、CFG は最初の
 // 5 段）にしてある。
@@ -194,6 +193,15 @@ export const KNOBS: readonly Knob[] = [
   },
 ]
 
+// PDD はステップ数が固定で、CFG は重みに織り込み済み。表示・送信・TOML の対象をそろえる。
+const PDD_KNOBS = KNOBS.filter(
+  ({ key }) => key === 'duration_scale' || key === 'seconds' || key === 'rng_seed',
+)
+
+export function knobsFor(values: SamplerValues) {
+  return values.pddSteps === undefined ? KNOBS : PDD_KNOBS
+}
+
 // 候補は1件ずつ直列に回るので、デモの32は待ち時間が現実的でない。
 export const MAX_CANDIDATES = 8
 
@@ -239,7 +247,7 @@ export function toSamplerPayload(values: SamplerValues): {
   const write = (key: SamplerKey, value: KnobValue) => {
     ;(sampler as Record<string, KnobValue>)[key] = value
   }
-  for (const knob of KNOBS) {
+  for (const knob of knobsFor(values)) {
     const value = values[knob.key]
     if (knob.kind !== 'optionalNumber') {
       // 空欄を取れない項目は常に送る。「触っていないから既定に落ちる」という

@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from pairvoice.config import PDD_4STEP
 from pairvoice.data_api import MASTER_STEPS, REFERENCE_TEXTS, TAKE_GAP_SECONDS
 from pairvoice.profiles import MixVoice
 from pairvoice.tts import ANCHOR_TEXT, SpeechResult, resolve_data_audio
@@ -88,6 +89,17 @@ def test_restore_prompt_rejects_foreign_or_missing_versions(client, name, status
 
 
 # ---- 読み辞書 ----
+
+
+def test_dictionary_preview_preserves_tags_only_on_pdd(tmp_path):
+    tts = FakeTTS()
+    _, client = build(tts=tts, data_root=tmp_path)
+    data = {"text": "<slow>slow</slow>", "rows": [{"from": "slow", "to": "スロー"}]}
+    assert client.get("/health").json()["tts"]["pdd_steps"] is None
+    assert client.post("/dict/test", json=data).json()["result"] == "<スロー>スロー</スロー>"
+    tts.model = PDD_4STEP
+    assert client.get("/health").json()["tts"]["pdd_steps"] == 4
+    assert client.post("/dict/test", json=data).json()["result"] == "<slow>スロー</slow>"
 
 
 def test_dict_round_trips_rows_with_memo(client, tmp_path):

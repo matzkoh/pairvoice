@@ -212,6 +212,9 @@ class WarmupRequest(BaseModel):
 class SamplerOverrides(BaseModel):
     """Irodori-TTS のサンプラーの上書き。省いた項目はスタイル → config.toml → SamplerConfig の既定 → モデル既定の順で決まる。
 
+    DeNA の v5 PDD 版で変更できるのは duration_scale、seconds、rng_seed のみ。
+    ステップ数はモデルで決まり、従来版の誘導やスケジュールの指定は無視する。
+
     フィールド名は mlx-audio の generate() の引数名そのまま。名前がずれた値は
     黙って捨てられるので、途中で変換しない。extra="forbid" は、キーの打ち間違いを
     422 にして「指定したのに効かない」を起こさないため。

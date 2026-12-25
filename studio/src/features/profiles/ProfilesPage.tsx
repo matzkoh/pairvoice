@@ -21,6 +21,7 @@ export const NEW_PROFILE = 'new'
 export function ProfilesPage() {
   const { data: profiles } = useSuspenseQuery(profilesQueryOptions())
   const { data: health } = useSuspenseQuery(healthQueryOptions())
+  const steps = health?.tts.pdd_steps ?? undefined
   const { id, fold } = useSearch({ from: '/profiles' })
   const navigate = useNavigate({ from: '/profiles' })
   const [rawStatus, setStatus] = useState<ProfileStatus | null>(null)
@@ -74,7 +75,8 @@ export function ProfilesPage() {
         {selected === null ? (
           <NewProfile
             voices={profiles.items}
-            initialCaption={activeItem?.caption ?? ''}
+            // v5 のプロファイルの caption は話し方の指示なので、声の描写に流用しない。
+            initialCaption={steps === undefined ? (activeItem?.caption ?? '') : ''}
             anchorText={health?.tts.anchor_text ?? ''}
             sampler={health?.tts.sampler}
             pairvoiceDown={health === null}
@@ -104,6 +106,7 @@ export function ProfilesPage() {
                   profileId={selected.id}
                   adoptedCaption={selected.caption}
                   sampler={health?.tts.sampler}
+                  pddSteps={steps}
                   pairvoiceDown={health === null}
                   onPlay={play}
                   onStatus={setStatus}

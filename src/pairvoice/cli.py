@@ -19,7 +19,7 @@ from .config import DEFAULT_CONFIG_PATH, load_config
 
 # terminate を無視する子を待つ上限。メニューバーは重い後始末を持たないので短くてよい。
 MENUBAR_STOP_TIMEOUT = 5
-# warmup は読み込み終わるまで待つ。初回はモデルのダウンロード（約 15GB）を含む
+# warmup は読み込み終わるまで待つ。初回はモデルのダウンロードを含む
 WARMUP_TIMEOUT_SECONDS = 3600
 _DURATION = re.compile(r"^(\d+)(m|h)?$")
 MIN_MINUTES = 1
@@ -229,6 +229,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "config":
         values = dataclasses.asdict(config)
+        values["tts"]["sampler"] = config.tts.sampler_values()
         path = values.pop("source_path")
         values.pop("source_mtime")
         values.pop("experimental")

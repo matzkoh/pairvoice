@@ -60,12 +60,19 @@ export function ConditionsPanel(p: Props) {
           onChange={(e) => p.onTextChange(e.target.value)}
           className={SPOKEN}
         />
-        <details className="mt-2">
-          <summary className="text-xs text-muted-foreground">絵文字で演技を指示</summary>
-          <div className="mt-2">
-            <EmojiPalette onInsert={insertEmoji} />
-          </div>
-        </details>
+        {p.values.pddSteps !== undefined ? (
+          <p className="mt-1 text-xs text-muted-foreground">
+            文中に [pause] と書くと間を置きます。部分的にゆっくり読むには
+            {' <slow>ここだけ</slow> '}のように囲みます。
+          </p>
+        ) : (
+          <details className="mt-2">
+            <summary className="text-xs text-muted-foreground">絵文字で演技を指示</summary>
+            <div className="mt-2">
+              <EmojiPalette onInsert={insertEmoji} />
+            </div>
+          </details>
+        )}
       </div>
       <div>
         <div className="mb-1.5 flex items-center gap-2">
@@ -93,7 +100,9 @@ export function ConditionsPanel(p: Props) {
           onChange={(e) => p.onCaptionChange(e.target.value)}
         />
         <p className="mt-1 text-xs text-muted-foreground">
-          空にすると caption なし（参照音声だけ）で読みます。
+          {p.values.pddSteps === undefined
+            ? '空にすると caption なし（参照音声だけ）で読みます。'
+            : '声はこのプロファイルのまま、話す速さや感情を指定できます。空欄なら話し方を指定しません。'}
         </p>
       </div>
       <details>

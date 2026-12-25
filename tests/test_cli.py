@@ -117,6 +117,12 @@ def test_config_prints_every_item_with_defaults(calls, capsys, tmp_path):
     assert shown["path"] == str(path)
     assert shown["values"]["mute"]["microphone_ignore_processes"] == ["Slack Helper"]
     assert shown["values"]["mute"]["auto_microphone"] is True
+    assert shown["values"]["tts"]["sampler"] == {
+        "num_steps": 4,
+        "duration_scale": None,
+        "seconds": None,
+        "rng_seed": None,
+    }
     assert calls == []
 
 

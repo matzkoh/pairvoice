@@ -67,13 +67,13 @@ export function DesignProfile({
       <Field
         label="caption"
         htmlFor="design-caption"
-        hint="声の描写。候補の声はこの描写から作ります。プロファイルの caption は空のまま保存します（話し方を足したければ後で書けます）。"
+        hint="作りたい声の高さや声質を書きます。保存後にプロファイルの caption で話し方を指定できます。"
       >
         <Textarea
           id="design-caption"
           rows={3}
           value={caption}
-          placeholder="落ち着いた若い女性の声。ややゆっくりと、丸い声で穏やかに話す。"
+          placeholder="若い女性の声。やや低めで、丸く温かい声。"
           onChange={(e) => setCaption(e.target.value)}
         />
       </Field>
