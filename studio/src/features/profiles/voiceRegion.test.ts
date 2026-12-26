@@ -12,7 +12,6 @@ import {
   spreadOf,
   spreadsOf,
   type Step,
-  type Voice,
   voiceOf,
   withVoices,
 } from './voiceRegion'
@@ -52,12 +51,11 @@ function basisVoices(n: number) {
 }
 
 // 望みの声 target に近い方を選ぶ利用者。人と同じく、2つの近さが似ているほど選び間違える。
-// 聞いている間に、手持ちの声が1問に2本ずつ増える
 function simulate(seed: number, rounds: number) {
   const random = seeded(seed)
   const target = randomVoice(random, 'target').vector
-  const voices: Voice[] = [0, 1, 2].map((i) => randomVoice(random, `v${i}`))
-  let region = regionOf([...voices], seed)
+  const initial = [0, 1, 2].map((i) => randomVoice(random, `v${i}`))
+  let region = regionOf(initial, seed)
   const gaps: number[] = []
   const first = likeness(combine(region.voices, roundOf(region).center), target)
   for (let r = 1; r <= rounds; r++) {
@@ -65,9 +63,10 @@ function simulate(seed: number, rounds: number) {
     const [a, b] = [combine(region.voices, round.a), combine(region.voices, round.b)]
     gaps.push(1 - likeness(a, b))
     const lean = likeness(a, target) - likeness(b, target)
-    region = answer(region, round, random() < 1 / (1 + Math.exp(-8 * lean)) ? 'a' : 'b')
-    voices.push(randomVoice(random, `a${r}`), randomVoice(random, `b${r}`))
-    region = withVoices(region, [...voices])
+    const choice = random() < 1 / (1 + Math.exp(-8 * lean)) ? 'a' : 'b'
+    // 画面と同じく、聞いている間に作った1人を加えてから今回の答えで絞る。
+    const voices = [...region.voices, randomVoice(random, `v${region.voices.length}`)]
+    region = answer(withVoices(region, voices), round, choice)
   }
   const last = likeness(combine(region.voices, roundOf(region).center), target)
   return { first, last, gaps }
